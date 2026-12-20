@@ -318,6 +318,9 @@ class TestE2EApiAndSecurity(unittest.TestCase):
             self.assertEqual(r_health.headers.get("x-content-type-options"), "nosniff")
             self.assertEqual(r_health.headers.get("referrer-policy"), "no-referrer")
             self.assertEqual(r_health.headers.get("x-frame-options"), "SAMEORIGIN")
+            csp = r_health.headers.get("content-security-policy", "")
+            self.assertIn("script-src 'self'", csp)
+            self.assertIn("object-src 'none'", csp)
 
             self.assertEqual(client_auth.get("/api/jobs").status_code, 401)
             self.assertEqual(client_auth.get("/api/config").status_code, 401)

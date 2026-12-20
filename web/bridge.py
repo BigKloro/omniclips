@@ -1880,6 +1880,14 @@ def create_app(
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; "
+            "media-src 'self' blob: https: http://127.0.0.1:* http://localhost:*; "
+            "connect-src 'self' https: http://127.0.0.1:* http://localhost:*; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+        )
         return response
 
     cors_origin_regex = (
@@ -4063,6 +4071,13 @@ def create_app(
                 media_type="application/javascript",
                 headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
             )
+
+        @app.get("/theme-init.js")
+        def serve_theme_init() -> FileResponse:
+            theme_file = frontend_dist / "theme-init.js"
+            if not theme_file.is_file():
+                raise HTTPException(status_code=404, detail="Theme init script not found.")
+            return FileResponse(theme_file, media_type="application/javascript")
 
         @app.get("/manifest.webmanifest")
         def serve_web_manifest() -> FileResponse:
