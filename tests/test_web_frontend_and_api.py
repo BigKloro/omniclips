@@ -126,7 +126,7 @@ class TestExpandedWebBridgeAPI(unittest.TestCase):
             (fonts_dir / "Custom_Streamer_Bold.ttf").write_bytes(b"NOT_A_REAL_TTF")
             cfg.assembly.captions.fonts_dir = fonts_dir
 
-            client = TestClient(create_app(cfg))
+            client = TestClient(create_app(cfg, api_token="test-token"))
 
             for origin in (
                 "https://omniclips-studio.vercel.app",
@@ -143,33 +143,35 @@ class TestExpandedWebBridgeAPI(unittest.TestCase):
                 self.assertEqual(preflight.status_code, 200)
                 self.assertEqual(preflight.headers.get("access-control-allow-origin"), origin)
 
-            r_sys = client.get("/api/system/status")
+            auth_headers = {"Authorization": "Bearer test-token"}
+            r_sys = client.get("/api/system/status", headers=auth_headers)
             self.assertEqual(r_sys.status_code, 200)
             sys_json = r_sys.json()
             self.assertIn("binaries", sys_json)
             self.assertEqual(len(sys_json["raw_files"]), 1)
             self.assertEqual(sys_json["raw_files"][0]["name"], "demo_stream.mp4")
 
-            r_fonts = client.get("/api/fonts")
+            r_fonts = client.get("/api/fonts", headers=auth_headers)
             self.assertEqual(r_fonts.status_code, 200)
             fonts_json = r_fonts.json()
             self.assertEqual(fonts_json["fonts_dir"], str(fonts_dir))
             self.assertIn("Custom Streamer Bold", fonts_json["all_fonts"])
 
-            r_cfg = client.get("/api/config")
+            r_cfg = client.get("/api/config", headers=auth_headers)
             self.assertEqual(r_cfg.status_code, 200)
             r_patch = client.patch(
                 "/api/config",
                 json={"highlights": {"max_clips": 8}, "assembly": {"captions": {"uppercase": True}}},
+                headers=auth_headers,
             )
             self.assertEqual(r_patch.status_code, 200)
             self.assertEqual(r_patch.json()["highlights"]["max_clips"], 8)
             self.assertTrue(r_patch.json()["assembly"]["captions"]["uppercase"])
 
-            self.assertEqual(client.get("/api/vocab").json(), {})
-            r_vocab = client.put("/api/vocab", json={"vice city": "Vice City", "lucia": "Lucia"})
+            self.assertEqual(client.get("/api/vocab", headers=auth_headers).json(), {})
+            r_vocab = client.put("/api/vocab", json={"vice city": "Vice City", "lucia": "Lucia"}, headers=auth_headers)
             self.assertEqual(r_vocab.status_code, 200)
-            self.assertEqual(client.get("/api/vocab").json()["vice city"], "Vice City")
+            self.assertEqual(client.get("/api/vocab", headers=auth_headers).json()["vice city"], "Vice City")
 
     def test_jobs_run_with_duration_and_caption_style_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

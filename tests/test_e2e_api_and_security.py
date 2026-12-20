@@ -333,7 +333,7 @@ class TestE2EApiAndSecurity(unittest.TestCase):
             self.assertEqual(r_429.status_code, 429)
             self.assertIn("retry-after", r_429.headers)
 
-            # 2. Without api_token: remote tunnel headers fail closed (401); cross-origin writes blocked (403)
+            # 2. Without api_token: remote tunnel headers fail closed (401); cross-origin requests (GET + writes) blocked (403)
             app_open = create_app(cfg, config_path=root / "config.yaml")
             client_open = TestClient(app_open)
 
@@ -347,9 +347,30 @@ class TestE2EApiAndSecurity(unittest.TestCase):
                 401,
             )
             self.assertEqual(
+                client_open.get("/api/jobs", headers={"Origin": "https://evil.vercel.app"}).status_code,
+                403,
+            )
+            self.assertEqual(
                 client_open.delete("/api/jobs", headers={"Origin": "https://evil.vercel.app"}).status_code,
                 403,
             )
+
+            # 3. Signed media URLs succeed; raw ?token= query strings are rejected (401)
+            branding_dir = cfg.assembly.branding.assets_dir
+            branding_dir.mkdir(parents=True, exist_ok=True)
+            (branding_dir / "wm.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            app_media = create_app(cfg, config_path=root / "config.yaml", api_token="secret-token-123")
+            client_media = TestClient(app_media)
+            assets_res = client_media.get(
+                "/api/branding/assets",
+                headers={"Authorization": "Bearer secret-token-123"},
+            )
+            self.assertEqual(assets_res.status_code, 200)
+            signed_wm_url = assets_res.json()["watermarks"][0]["url"]
+            self.assertIn("sig=", signed_wm_url)
+            self.assertIn("exp=", signed_wm_url)
+            self.assertEqual(client_media.get(signed_wm_url).status_code, 200)
+            self.assertEqual(client_media.get("/api/branding/file/wm.png?token=secret-token-123").status_code, 401)
 
     def test_nested_config_rce_exfiltration_and_path_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -407,6 +428,17 @@ class TestE2EApiAndSecurity(unittest.TestCase):
                 ).status_code,
                 (400, 403),
             )
+            with patch(
+                "web.bridge.socket.getaddrinfo",
+                return_value=[(2, 1, 6, "", ("127.0.0.1", 0))],
+            ):
+                self.assertEqual(
+                    client.post(
+                        "/api/ingest/probe",
+                        json={"url": "https://evil-dns-rebind.example.com/video"},
+                    ).status_code,
+                    403,
+                )
 
             # put_manifest must confine vocals_path and exports paths
             job_dir = cfg.paths.work_dir / "put_job"

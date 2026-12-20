@@ -19,6 +19,14 @@ export default function TunnelModal({ open, onClose, onConnected, connected }) {
     setTesting(true);
     setStatusMsg('');
     try {
+      if (nextUrl) {
+        const parsed = new URL(nextUrl);
+        const host = (parsed.hostname || '').toLowerCase();
+        const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+        if (parsed.protocol !== 'https:' && !isLoopback) {
+          throw new Error('Remote backend URLs must use https:// to protect your access token.');
+        }
+      }
       const headers = {
         Accept: 'application/json',
         'ngrok-skip-browser-warning': 'true',

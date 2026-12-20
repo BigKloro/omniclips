@@ -78,10 +78,6 @@ export function resolveMediaUrl(relativePath, cacheKey = null) {
   if (cacheKey) {
     full = `${full}${full.includes('?') ? '&' : '?'}v=${cacheKey}`;
   }
-  const token = getApiToken();
-  if (token) {
-    full = `${full}${full.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
-  }
   return full;
 }
 

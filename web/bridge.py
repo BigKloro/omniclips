@@ -12,6 +12,7 @@ import math
 import os
 import re
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -21,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, Sequence
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 if __package__ in (None, ""):
     _project_root = str(Path(__file__).resolve().parent.parent)
@@ -813,6 +814,52 @@ _REDOS_NESTED_QUANTIFIER_RE = re.compile(r"\([^)]*[+*][^)]*\)\s*[+*{]")
 _REDOS_REPEATED_QUANTIFIER_RE = re.compile(r"([+*?])\1+")
 _REDOS_LARGE_BRACE_RE = re.compile(r"\{\s*(\d+)(?:\s*,\s*(\d*))?\s*\}")
 _TUNNEL_HOST_SUFFIXES = (".trycloudflare.com", ".ngrok-free.app", ".ngrok.io", ".ts.net")
+_MEDIA_SIG_TTL_SEC = 900
+
+
+def _sign_media_url(path: str, secret: str | None, *, ttl_sec: int = _MEDIA_SIG_TTL_SEC) -> str:
+    """Append a short-lived HMAC-SHA256 signature query string to a media URL path."""
+    if not secret:
+        return path
+    canonical_path = unquote(path)
+    exp = int(time.time()) + ttl_sec
+    sig = hmac.new(
+        secret.encode("utf-8"),
+        f"{canonical_path}|{exp}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    sep = "&" if "?" in path else "?"
+    return f"{path}{sep}exp={exp}&sig={sig}"
+
+
+def _verify_media_signature(path: str, exp_raw: str, sig_raw: str, secret: str) -> bool:
+    """Verify a short-lived HMAC-SHA256 signature for a GET media path."""
+    if not exp_raw or not sig_raw or not secret:
+        return False
+    try:
+        exp = int(exp_raw)
+    except ValueError:
+        return False
+    if exp < int(time.time()):
+        return False
+    canonical_path = unquote(path)
+    expected = hmac.new(
+        secret.encode("utf-8"),
+        f"{canonical_path}|{exp}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(sig_raw, expected)
+
+
+def _is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
 
 
 def _is_loopback_host(hostname: str | None) -> bool:
@@ -860,18 +907,29 @@ def _validate_http_url(
             ip_obj = ipaddress.ip_address(hostname.strip("[]"))
         except ValueError:
             ip_obj = None
-        if ip_obj is not None and (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_multicast
-            or ip_obj.is_reserved
-            or ip_obj.is_unspecified
-        ):
+        if ip_obj is not None and _is_non_public_ip(ip_obj):
             raise HTTPException(
                 status_code=403,
                 detail=f"Access denied: {field_name} targets a non-public IP address '{hostname}'.",
             )
+        if ip_obj is None:
+            try:
+                addr_infos = socket.getaddrinfo(hostname, None)
+            except socket.gaierror:
+                addr_infos = []
+            for info in addr_infos:
+                sockaddr = info[4]
+                if not sockaddr:
+                    continue
+                try:
+                    resolved_ip = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+                except ValueError:
+                    continue
+                if _is_non_public_ip(resolved_ip):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Access denied: {field_name} resolves to a non-public IP address.",
+                    )
     return cleaned
 
 
@@ -1173,7 +1231,12 @@ def _resolve_manifest_media(
     return target, media_type
 
 
-def _build_media_urls(manifest: JobManifest, *, config: AppConfig | None = None) -> dict[str, str]:
+def _build_media_urls(
+    manifest: JobManifest,
+    *,
+    config: AppConfig | None = None,
+    media_secret: str | None = None,
+) -> dict[str, str]:
     base = f"/api/jobs/{quote(manifest.job_id, safe='')}/media"
     urls: dict[str, str] = {}
     if manifest.source_path.is_file():
@@ -1254,6 +1317,8 @@ def _build_media_urls(manifest: JobManifest, *, config: AppConfig | None = None)
             if lang_path_str and Path(lang_path_str).is_file():
                 key = f"multilang_subtitles:{clip.clip_id}:{lang}"
                 urls[key] = f"{base}/{quote(key, safe='')}"
+    if media_secret:
+        return {k: _sign_media_url(v, media_secret) for k, v in urls.items()}
     return urls
 
 
@@ -1692,14 +1757,23 @@ def create_app(
     except ValueError:
         heavy_rate_limit = 120
 
+    trusted_proxies = {
+        h.strip().lower()
+        for h in os.environ.get("OMNICLIPS_TRUSTED_PROXIES", "").split(",")
+        if h.strip()
+    }
+
     def _extract_client_ip(request: Request) -> str:
-        cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
-        if cf_ip:
-            return cf_ip
-        xff = (request.headers.get("x-forwarded-for") or "").strip()
-        if xff:
-            return xff.split(",", 1)[0].strip() or "unknown"
-        return request.client.host if request.client and request.client.host else "unknown"
+        peer_host = request.client.host if request.client and request.client.host else ""
+        peer_lower = peer_host.strip().lower()
+        if _is_loopback_host(peer_lower) or peer_lower == "testclient" or peer_lower in trusted_proxies:
+            cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+            if cf_ip:
+                return cf_ip
+            xff = (request.headers.get("x-forwarded-for") or "").strip()
+            if xff:
+                return xff.split(",", 1)[0].strip() or peer_host or "unknown"
+        return peer_host or "unknown"
 
     def _is_remote_tunnel_request(request: Request) -> bool:
         if (request.headers.get("cf-connecting-ip") or "").strip():
@@ -1725,17 +1799,18 @@ def create_app(
             return False
         return not _is_loopback_host(host)
 
-    def _extract_presented_token(request: Request, path: str) -> str:
+    def _is_media_get_path(request: Request, path: str) -> bool:
+        return request.method == "GET" and (
+            "/media/" in path or "/sections/" in path or path.startswith("/api/branding/file/")
+        )
+
+    def _extract_presented_token(request: Request) -> str:
         auth_hdr = (request.headers.get("authorization") or "").strip()
         if auth_hdr.lower().startswith("bearer "):
             return auth_hdr[7:].strip()
         hdr_token = (request.headers.get("x-omniclips-token") or "").strip()
         if hdr_token:
             return hdr_token
-        if request.method == "GET" and (
-            "/media/" in path or "/sections/" in path or path.startswith("/api/branding/file/")
-        ):
-            return (request.query_params.get("token") or "").strip()
         return ""
 
     def _is_heavy_post_path(path: str) -> bool:
@@ -1760,8 +1835,17 @@ def create_app(
                         content={"detail": "Too many failed authentication attempts. Retry later."},
                         headers={"Retry-After": str(retry_after)},
                     )
-                presented = _extract_presented_token(request, path)
-                if not presented or not hmac.compare_digest(presented, resolved_api_token):
+                presented = _extract_presented_token(request)
+                sig_valid = (
+                    _is_media_get_path(request, path)
+                    and _verify_media_signature(
+                        path,
+                        (request.query_params.get("exp") or "").strip(),
+                        (request.query_params.get("sig") or "").strip(),
+                        resolved_api_token,
+                    )
+                )
+                if not sig_valid and (not presented or not hmac.compare_digest(presented, resolved_api_token)):
                     auth_fail_limiter.record(client_ip, 60.0)
                     return JSONResponse(
                         status_code=401,
@@ -1775,12 +1859,10 @@ def create_app(
                             "detail": "Remote tunnel access requires OMNICLIPS_API_TOKEN to be set on the backend."
                         },
                     )
-                if request.method in {"POST", "PUT", "PATCH", "DELETE"} and _is_non_loopback_origin(
-                    request
-                ):
+                if _is_non_loopback_origin(request):
                     return JSONResponse(
                         status_code=403,
-                        content={"detail": "Cross-origin write requests require OMNICLIPS_API_TOKEN."},
+                        content={"detail": "Cross-origin API requests require OMNICLIPS_API_TOKEN."},
                     )
 
             if request.method == "POST" and heavy_rate_limit > 0 and _is_heavy_post_path(path):
@@ -1804,10 +1886,14 @@ def create_app(
         r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
         if extra_origins
         else (
-            r"^https?://("
-            r"localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+"
-            r"|.*\.vercel\.app|.*\.trycloudflare\.com|.*\.ngrok-free\.app|.*\.ngrok\.io|.*\.ts\.net"
-            r")(:\d+)?$"
+            (
+                r"^https?://("
+                r"localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+"
+                r"|.*\.vercel\.app|.*\.trycloudflare\.com|.*\.ngrok-free\.app|.*\.ngrok\.io|.*\.ts\.net"
+                r")(:\d+)?$"
+            )
+            if resolved_api_token is not None
+            else r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$"
         )
     )
     app.add_middleware(
@@ -2173,7 +2259,10 @@ def create_app(
                 item = {
                     "name": entry.name,
                     "path": str(entry),
-                    "url": f"/api/branding/file/{quote(entry.name, safe='')}",
+                    "url": _sign_media_url(
+                        f"/api/branding/file/{quote(entry.name, safe='')}",
+                        resolved_api_token,
+                    ),
                     "size_bytes": entry.stat().st_size,
                 }
                 if suffix in IMAGE_BRANDING_EXTENSIONS:
@@ -2934,7 +3023,7 @@ def create_app(
             manifest=manifest,
             transcript=transcript,
             tracking=tracking,
-            media_urls=_build_media_urls(manifest, config=resolved_config),
+            media_urls=_build_media_urls(manifest, config=resolved_config, media_secret=resolved_api_token),
             opencut=opencut,
             mediabunny_export=export_cfg,
         )
@@ -3362,7 +3451,7 @@ def create_app(
             return {
                 "clip": clip.model_dump(mode="json"),
                 "rendered_video": rendered_video,
-                "media_urls": _build_media_urls(manifest, config=job_cfg),
+                "media_urls": _build_media_urls(manifest, config=job_cfg, media_secret=resolved_api_token),
             }
 
     @app.post("/api/jobs/{job_id}/compilation/rerender")
@@ -3451,7 +3540,7 @@ def create_app(
             return {
                 "compilation": comp.model_dump(mode="json"),
                 "rendered_video": rendered_video,
-                "media_urls": _build_media_urls(manifest, config=job_cfg),
+                "media_urls": _build_media_urls(manifest, config=job_cfg, media_secret=resolved_api_token),
             }
 
     @app.get("/api/jobs/{job_id}/clips/{clip_id}/subtitles")
@@ -3564,7 +3653,7 @@ def create_app(
             return {
                 "clip_id": clip.clip_id,
                 "multilang_subtitles": clip.multilang_subtitles,
-                "media_urls": _build_media_urls(manifest, config=job_cfg),
+                "media_urls": _build_media_urls(manifest, config=job_cfg, media_secret=resolved_api_token),
             }
 
     @app.get("/api/jobs/{job_id}/media/{asset_key:path}")
@@ -3667,7 +3756,7 @@ def create_app(
             return {
                 "job_id": manifest.job_id,
                 "exported": {k: str(v) for k, v in exported.items()},
-                "media_urls": _build_media_urls(manifest, config=resolved_config),
+                "media_urls": _build_media_urls(manifest, config=resolved_config, media_secret=resolved_api_token),
             }
 
     @app.post("/api/jobs/{job_id}/exports/compilation")
@@ -3690,7 +3779,7 @@ def create_app(
             return {
                 "job_id": manifest.job_id,
                 "result": res.model_dump(mode="json") if res is not None else None,
-                "media_urls": _build_media_urls(manifest, config=comp_cfg),
+                "media_urls": _build_media_urls(manifest, config=comp_cfg, media_secret=resolved_api_token),
             }
 
     @app.post("/api/jobs/{job_id}/clips/{clip_id}/enhance")
@@ -3724,7 +3813,7 @@ def create_app(
             return {
                 "clip": clip.model_dump(mode="json"),
                 "enhance": res.model_dump(mode="json"),
-                "media_urls": _build_media_urls(manifest, config=enh_cfg),
+                "media_urls": _build_media_urls(manifest, config=enh_cfg, media_secret=resolved_api_token),
             }
 
     @app.get("/api/jobs/{job_id}/publish-report")
