@@ -14,7 +14,7 @@ Highlights, captions, smart vertical framing, and editor-ready exports for TikTo
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-libass-007808?logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-c93012.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-c43e14.svg)](LICENSE)
 
 [Demo](#-demo) · [Screenshots](#-screenshots) · [How it works](#-how-it-works) · [Quick start](#-quick-start) · [CLI](#-command-line) · [Configuration](#%EF%B8%8F-configuration)
 
@@ -38,14 +38,14 @@ It runs **100% locally by default** (no API keys, no token cost). Cloud LLMs suc
 <div align="center">
   <img src="docs/assets/demo.gif" alt="OmniClips Studio web UI demo: light and dark mode, curation modes, vertical framing, caption preview, Clip Studio safe zones, Running Tasks, and built-in guide" width="900">
   <br>
-  <sub>Redesigned web workstation: Light &amp; Broadcast Carbon dark modes → 4 curation modes → vertical framing &amp; karaoke captions → Clip Studio safe-zone monitor → Running Tasks → built-in Guide.</sub>
+  <sub>Redesigned web workstation: Warm Studio Paper &amp; Creator Darkroom dark modes → 4 curation modes → vertical framing &amp; karaoke captions → Clip Studio safe-zone monitor → Running Tasks → built-in Guide.</sub>
 </div>
 
 ## 📸 Screenshots
 
-| Create (Light mode) | Create (Broadcast Carbon dark mode) |
+| Create (Warm Studio Paper light mode) | Create (Creator Darkroom dark mode) |
 | :---: | :---: |
-| <img src="docs/screenshots/create-desktop.png" alt="Create page in light mode with connected 4-mode curation switcher, source input, and sticky run summary" width="440"> | <img src="docs/screenshots/create-dark-desktop.png" alt="Create page in Broadcast Carbon dark mode" width="440"> |
+| <img src="docs/screenshots/create-desktop.png" alt="Create page in light mode with connected 4-mode curation switcher, source input, and sticky run summary" width="440"> | <img src="docs/screenshots/create-dark-desktop.png" alt="Create page in Creator Darkroom dark mode" width="440"> |
 | **Clip Studio** (9:16 monitor + safe zones) | **Keyword supercut options** |
 | <img src="docs/screenshots/studio-desktop.png" alt="Clip Studio with obsidian 9:16 reference monitor, TikTok safe-zone overlay, and segment timeline" width="440"> | <img src="docs/screenshots/supercut-options-desktop.png" alt="Keyword supercut options with interactive keyword tokens, lexicons, and toggles" width="440"> |
 
@@ -86,7 +86,7 @@ It runs **100% locally by default** (no API keys, no token cost). Cloud LLMs suc
 - **Optional AI polish:** Real-ESRGAN upscaling and RIFE 60 fps interpolation.
 
 ### Workstation
-- **Web UI** (React + Vite) with a single-line desktop masthead, responsive mobile bottom nav, **Light & Broadcast Carbon dark mode** toggle (persisted + OS-aware), live top-bar stage progress, OS/audio completion notifications, and a built-in **Guide**.
+- **Web UI** (React + Vite) with a single-line desktop masthead, responsive mobile bottom nav, **Warm Studio Paper light & Creator Darkroom dark mode** toggle (persisted + OS-aware), URL-synced tabs/jobs/clips, native `<dialog>` modals, live top-bar stage progress, OS/audio completion notifications, and a built-in **Guide**.
 - **Clip Studio:** Obsidian 9:16 reference monitor with TikTok/Reels/Shorts safe-zone overlays, live watermark & outro preview, audio stem playback (`Rendered`, `Enhanced`, `Original`, `Voice only`, `Game audio`), trim-to-word, dead-air jump cuts, raw `.ass` editing, subtitle translation, quality check, and one-click social caption copy.
 - **Running Tasks:** live monitor of active pipeline workers, spawned FFmpeg/`yt-dlp` subprocesses, OBS listener status, and one-click **Kill All Running Instances**.
 - **Discovery Radar:** find trending VODs and live streams without an API key.
@@ -226,7 +226,7 @@ On Windows, `start_omniclips_tunnel.bat` starts the backend plus a Cloudflare qu
 cloudflared tunnel --url http://127.0.0.1:8000
 ```
 
-Click the connection button in the top bar, paste the `https://…trycloudflare.com` URL, and press **Save and connect**. To build a static UI for hosting, run `npm run build` (default API URL via `VITE_API_BASE_URL`, see `frontend/.env.example`). Allow extra origins on the backend with `OMNICLIPS_CORS_ORIGINS`.
+Click the connection button in the top bar, paste your `https://…trycloudflare.com` URL and access token, and press **Save and connect**. Remote tunnel access requires `https://` and `OMNICLIPS_API_TOKEN` (generated automatically by `start_omniclips_tunnel.bat`), and media links use short-lived HMAC-signed URLs rather than embedding the master token in query strings. To build a static UI for hosting, run `npm run build` (default API URL via `VITE_API_BASE_URL`, see `frontend/.env.example`). Allow extra frontend origins with `OMNICLIPS_CORS_ORIGINS`, and configure trusted reverse-proxy IPs with `OMNICLIPS_TRUSTED_PROXIES`.
 
 </details>
 
