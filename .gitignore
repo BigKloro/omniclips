@@ -1,0 +1,90 @@
+# Python & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+cache/
+tmp/
+temp/
+
+# Virtual environments
+.venv/
+.venvs/
+venv/
+env/
+
+# Pipeline media, work artifacts, caches, and outputs
+data/
+output/
+outputs/
+exports/
+renders/
+work/
+assets/branding/*
+!assets/branding/.gitkeep
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.aac
+*.ogg
+*.ass
+*.srt
+*.vtt
+
+# Local API keys, credentials, cookies, and env files
+cookies.txt
+cookies*.txt
+.env
+.env.*
+*.env
+!.env.example
+frontend/.env
+frontend/.env.local
+frontend/.env.*
+!frontend/.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.secret
+secrets/
+credentials*.json
+client_secret*.json
+token*.json
+
+# Vendored repos and precompiled binaries
+vendor/
+bin/
+
+# Logs & OS / IDE files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Frontend (Vite + React)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+.vercel/
+
+# Local agent & audit tooling
+.agents/
+.unslop-anything/
+.unslopovich/
+AGENTS.md
+CLAUDE.md
+context/

@@ -1,0 +1,137 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "omniclips"
+version = "0.1.0"
+description = "OmniClips Studio: Modular 5-stage automated vertical video clipping workstation with RFC-001 local-first ASR."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10,<3.13"
+authors = [
+    { name = "Darrent Mathew" },
+]
+maintainers = [
+    { name = "Darrent Mathew" },
+]
+keywords = [
+    "video-editing",
+    "shorts",
+    "vertical-video",
+    "whisper",
+    "ffmpeg",
+    "computer-vision",
+    "obs-studio",
+    "kdenlive",
+    "shotcut",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+
+# Core lightweight dependencies for the primary .venv.
+# Heavy PyTorch runtimes (demucs-infer, pyannote.audio) should be installed in
+# isolated environments under ./venvs/ to prevent torch/numpy conflicts.
+dependencies = [
+    # Contracts & Config
+    "pydantic>=2.7.0,<3.0.0",
+    "pyyaml>=6.0.1",
+
+    # Stage 1: Ingestion & OBS Studio WebSocket v5
+    # Installed strictly via PyPI (never vendored) to respect upstream yt-dlp policy.
+    "yt-dlp[default,curl-cffi]>=2025.1.15",
+    "obsws-python>=1.7.0",
+
+    # Stage 3: Vision, Highlight Heuristics & Tracking (CPU-friendly)
+    "numpy>=1.26.0,<2.0.0",
+    "scipy>=1.13.0",
+    "opencv-python-headless>=4.10.0.84",
+    "supervision>=0.24.0",
+    "norfair>=2.2.0",
+
+    # Stage 4: Frame-Accurate Slicing & Styled Subtitles
+    "av>=13.0.0",
+    "pysubs2>=1.7.0",
+
+    # Stage 5: Local Web Bridge (OpenCut + Mediabunny)
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/BigKloro/omniclips"
+Repository = "https://github.com/BigKloro/omniclips"
+Issues = "https://github.com/BigKloro/omniclips/issues"
+Author = "https://github.com/BigKloro"
+
+[project.optional-dependencies]
+# Alternative Python ASR backend (RFC-001: large-v3-turbo + Silero VAD)
+whisper-stable = [
+    "faster-whisper>=1.1.0",
+    "stable-ts-whisperless>=2.17.0",
+]
+
+# Optional cloud LLM highlight curation (gemini-3.8-flash)
+gemini = [
+    "google-genai>=1.0.0",
+]
+
+# Recommended to install in an isolated venv: ./venvs/demucs
+demucs = [
+    "demucs-infer",
+]
+
+# Recommended to install in an isolated venv: ./venvs/pyannote
+pyannote = [
+    "pyannote.audio>=3.3.0",
+]
+
+# Local development & verification tooling
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.27.0",
+    "ruff>=0.8.0",
+    "mypy>=1.11.0",
+    "types-PyYAML>=6.0.12",
+]
+
+[project.scripts]
+omniclips = "orchestrator:main"
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "ingest",
+    "audio",
+    "vision",
+    "assembly",
+    "post",
+    "web",
+]
+include = [
+    "orchestrator.py",
+    "schemas.py",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = ["vendor", "venvs", "bin", "data", "web/opencut"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

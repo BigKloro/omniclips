@@ -1,0 +1,29 @@
+{
+  "name": "OmniClips Studio",
+  "short_name": "OmniClips",
+  "description": "Turn long VODs and streams into vertical 9:16 clips.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f2f3f6",
+  "theme_color": "#f2f3f6",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

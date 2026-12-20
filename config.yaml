@@ -1,0 +1,337 @@
+pipeline:
+  asr_backend: whisper_stable
+  enable_demucs: true
+  enable_deepfilternet: false
+  enable_diarization: false
+  enable_realesrgan: false
+  enable_rife: false
+  enable_editly_compilation: false
+paths:
+  data_dir: data
+  raw_dir: data\raw
+  work_dir: data\work
+  exports_dir: data\exports
+  vendor_dir: vendor
+  ytdlp_archive: data\raw\archive.txt
+  ytdlp_cookies: cookies.txt
+venvs:
+  demucs_python: .venvs\demucs\Scripts\python.exe
+  whisper_stable_python: .venvs\whisper_stable\Scripts\python.exe
+  diarization_python: .venvs\pyannote\Scripts\python.exe
+  rife_python: .venvs\practical_rife\Scripts\python.exe
+binaries:
+  ffmpeg: ffmpeg
+  ffprobe: ffprobe
+  yt_dlp: yt-dlp
+  deep_filter: vendor\deepfilternet\deep-filter.exe
+  whisper_cpp: bin\whisper-cli
+  whisper_cpp_model: bin\models\ggml-large-v3-turbo-q8_0.bin
+  whisper_cpp_vad_model: bin\models\ggml-silero-v5.1.2.bin
+  realesrgan_ncnn_vulkan: vendor\realesrgan-ncnn-vulkan\realesrgan-ncnn-vulkan.exe
+  rife_ncnn_vulkan: vendor\rife-ncnn-vulkan\rife-ncnn-vulkan.exe
+  node: node
+  npx: npx
+vendor_repos:
+  whisper_cpp: vendor\whisper.cpp
+  deepfilternet: vendor\deepfilternet
+  ai_shorts_generator: vendor\AI-Youtube-Shorts-Generator
+  editly: vendor\editly
+  mediabunny: vendor\mediabunny
+  realesrgan_ncnn_vulkan: vendor\realesrgan-ncnn-vulkan
+  practical_rife: vendor\Practical-RIFE
+  opencut: vendor\OpenCut
+  opencut_fallback: vendor\opencut-classic
+integrations:
+  obs_websocket:
+    host: 127.0.0.1
+    port: 4455
+    password_env: OBS_WS_PASSWORD
+  gemini:
+    model: gemini-4-hydrogen
+    api_key_env: GEMINI_API_KEY
+  pyannote:
+    hf_token_env: HF_TOKEN
+  rife_backend: ncnn_vulkan
+  opencut_mount_path: /editor
+  export_formats:
+    mp4: true
+    kdenlive: true
+    shotcut: true
+audio:
+  asr_backend: null
+  language: auto
+  initial_prompt: GTA 6, Vice City, Jason, Lucia, stream clip, bro, chat.
+  initial_prompt_max_chars: 180
+  vocab_overrides_path: vocab_overrides.json
+  whisper_cpp:
+    binary_path: null
+    model_path: null
+    vad_model_path: null
+    threads: 6
+    beam_size: 5
+    temperature: 0.0
+    condition_on_previous_text: false
+    vad_filter: true
+  whisper_stable:
+    model_size: large-v3-turbo
+    device: auto
+    compute_type: int8
+    beam_size: 5
+    temperature: 0.0
+    condition_on_previous_text: false
+    vad_filter: true
+  enable_demucs: null
+  demucs:
+    python_bin: null
+    model: htdemucs
+    two_stems: vocals
+  enable_deepfilternet: null
+  deepfilternet:
+    binary_path: null
+  enable_diarization: null
+  diarization:
+    python_bin: null
+    pipeline: pyannote/speaker-diarization-3.1
+    hf_token_env: null
+highlights:
+  max_clips: 12
+  min_duration_sec: 10.0
+  max_duration_sec: 45.0
+  target_duration_sec: 36.0
+  snap_window_sec: 2.0
+  pause_boundary_sec: 0.45
+  pre_roll_sec: 0.2
+  post_roll_sec: 0.35
+  post_roll_max_tail_sec: 1.0
+  boundary_word_clearance_sec: 0.08
+  hook_window_sec: 3.0
+  enable_audio_rms_scoring: true
+  rms_hop_sec: 0.1
+  max_overlap_ratio: 0.15
+  dead_air_min_gap_sec: 1.5
+  dead_air_db_below_median: 6.0
+  enable_dead_air_jump_cuts: false
+  jump_cut_keep_pad_sec: 0.2
+  gemini_fallback_to_heuristic: true
+vision:
+  detector_backend: auto
+  yunet_model_path: bin\models\face_detection_yunet_2023mar.onnx
+  sample_fps: 5.0
+  min_face_confidence: 0.6
+  track_memory_sec: 1.5
+  track_confirm_sec: 0.4
+  calibration:
+    enabled: true
+    sample_frames: 24
+    corner_width_ratio: 0.3
+    corner_height_ratio: 0.35
+    min_presence: 0.35
+    max_centroid_iqr_ratio: 0.08
+    border_edge_snr: 2.5
+    facecam_ratio: 0.35
+  framing:
+    target_eye_y_ratio: 0.36
+    min_crown_margin_ratio: 0.04
+    target_face_height_ratio: 0.45
+    clamp_to_webcam_roi: true
+    deadzone_enter_ratio: 0.035
+    deadzone_exit_ratio: 0.015
+    zoom_deadzone_ratio: 0.12
+    max_pan_px_per_sec: 180.0
+    no_face_hold_sec: 2.0
+  layout:
+    enabled: false
+    enable_gameplay_saliency: true
+    gameplay_deadzone_ratio: 0.06
+    scene_cut_hist_threshold: 0.35
+    min_segment_duration_sec: 2.5
+    switch_cooldown_sec: 2.0
+    enter_confirm_sec: 1.2
+    min_punchin_source_height: 420
+    low_res_reaction_facecam_ratio: 0.55
+  vlm_keyframes:
+    enabled: false
+    frames_per_candidate: 4
+    max_contact_sheets: 8
+    jpeg_quality: 70
+assembly:
+  slicing:
+    use_intermediate_raw_slice: false
+    coarse_preseek_sec: 5.0
+    enforce_cfr: true
+    target_fps: null
+    audio_async_sync: true
+    raw_slice_tail_pad_sec: 0.5
+  captions:
+    font_name: Arial Black
+    fonts_dir: null
+    font_size: 76.0
+    outline: 6.5
+    shadow: 3.0
+    uppercase: false
+    anchor_mode: auto
+    split_seam_offset_px: 0
+    fullscreen_margin_v: 480
+    split_margin_l: 90
+    split_margin_r: 150
+    fullscreen_margin_l: 80
+    fullscreen_margin_r: 180
+    max_words_per_chunk: 3
+    max_chars_per_chunk: 18
+    pause_split_sec: 0.45
+    balance_orphans: true
+    min_word_display_sec: 0.15
+    active_word_scale_y: 106
+    active_word_color: null
+    blurred_bg_sigma: 24.0
+    hook_overlay:
+      enabled: true
+      duration_sec: 3.0
+      auto_generate_local: false
+      font_name: null
+      font_size: 62.0
+      box_style: pill
+      max_chars_per_line: 22
+      max_lines: 2
+      fullscreen_margin_v: 300
+      seam_gap_px: 24
+      fade_in_ms: 120
+      fade_out_ms: 180
+    multilang:
+      enabled: false
+      backend: local_glossary
+      target_languages: []
+      render_translated_videos: false
+      glossary_path: null
+  audio:
+    loudnorm_mode: two_pass
+    target_lufs: -14.0
+    true_peak_dbtp: -1.5
+    loudness_range_lu: 11.0
+    enable_highpass: true
+    highpass_hz: 80
+    enable_voice_compressor: true
+    fade_in_ms: 15
+    fade_out_ms: 25
+    jump_cut_crossfade_ms: 15
+    sample_rate: 48000
+    channels: 2
+    bitrate: 192k
+    stem_mix_mode: remixed_stems
+    accompaniment_gain_db: -9.0
+  nle_export:
+    use_absolute_paths: true
+    emit_timeline_subtitles: true
+    apply_tracking_geometry: true
+    apply_audio_filters: true
+  branding:
+    assets_dir: assets\branding
+    watermark:
+      enabled: true
+      image_path: assets\branding\Watermark New Model MotionKlip.png
+      scale: 0.9
+      opacity: 0.9
+      offset_x: 0
+      offset_y: 0
+    outro:
+      enabled: true
+      video_path: assets\branding\GTAVI_OutroVideo.mov
+      scale: 1.0
+      opacity: 1.0
+ingest:
+  mode: auto
+  min_vod_duration_sec: 600.0
+  prefer_heatmap: true
+  heatmap_min_peaks: 2
+  heatmap_peak_threshold: 0.55
+  heatmap_min_peak_distance_sec: 45.0
+  heatmap_window_pad_sec: 25.0
+  heatmap_max_candidate_sections: 7
+  audio_first_section_pad_before_sec: 5.0
+  audio_first_section_pad_after_sec: 5.0
+  pass1_skip_demucs: true
+  retranscribe_sections: true
+  max_video_height: 1080
+  use_no_direct_merge: true
+  force_keyframes_at_cuts: true
+  merge_gap_sec: 5.0
+  inter_section_delay_sec: 1.0
+  fallback_to_single_pass_on_error: true
+  cleanup_pass1_audio: false
+publish:
+  enabled: true
+  min_publish_score: 55.0
+  tier_a_score: 75.0
+  max_dead_air_ratio: 0.2
+  skip_render_below_min_score: false
+  rules:
+    name: default
+    min_duration_sec: 7.0
+    max_duration_sec: 60.0
+    require_vertical_1080x1920: true
+    lufs_tolerance_db: 2.5
+    max_true_peak_dbtp: -1.0
+    require_creator_credit: true
+    credit_template: 'Credit: {creator}'
+    required_hashtags: []
+    banned_phrases:
+    - free download
+    - play early
+    - leaked build
+    - money glitch
+    - afk bot
+discovery:
+  default_hours: 24
+  fetch_limit: 30
+  top_results: 10
+  min_vod_duration_sec: 120
+  exclude_shorts: true
+  save_snapshots: true
+scoreboard:
+  enabled: true
+  auto_log_on_export: true
+  csv_path: ./data/scoreboard.csv
+llm:
+  provider: gemini
+  model: gemini-4-hydrogen
+  fallback_models:
+  - gemini-3.8-flash
+  - gemini-2.5-flash
+  api_key_env: GEMINI_API_KEY
+  base_url: null
+  thinking_level: null
+  temperature: 0.2
+  max_output_tokens: 4096
+  timeout_sec: 45.0
+  compact_transcript: true
+story:
+  min_duration_sec: 15.0
+  max_duration_sec: 120.0
+  condense_mode: local_dead_air
+  target_duration_sec: null
+supercut:
+  lexicon_dir: lexicons
+  pre_pad_sec: 0.75
+  post_pad_sec: 1.25
+  min_hit_duration_sec: 1.5
+  max_hit_duration_sec: 6.0
+  merge_gap_sec: 1.8
+  max_hits: 25
+  max_total_duration_sec: 65.0
+  min_rms_db_above_median: null
+  sort_order: chronological
+  show_counter: true
+  counter_format: '#{index}'
+  censor_bleep: false
+  bleep_freq_hz: 1000
+  bleep_gain_db: -16.0
+thematic:
+  min_segment_sec: 8.0
+  max_segment_sec: 22.0
+  max_segments: 8
+  max_total_duration_sec: 95.0
+  dedupe_semantic_points: true
+  show_chapter_badges: true
+  show_creator_credit: true
+  per_segment_loudnorm: true
+  crossfade_ms: 25

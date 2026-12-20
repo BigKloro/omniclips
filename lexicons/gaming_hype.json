@@ -1,0 +1,41 @@
+{
+  "name": "gaming_hype",
+  "language": "en-id",
+  "patterns": [
+    "clutch",
+    "gila",
+    "gila banget",
+    "gg",
+    "ggwp",
+    "bro",
+    "what",
+    "no way",
+    "let's go",
+    "lets go",
+    "anjay",
+    "sakit banget",
+    "parah",
+    "parah banget",
+    "mantap",
+    "gacor",
+    "keren banget",
+    "insane",
+    "crazy",
+    "holy",
+    "omg",
+    "oh my god",
+    "nice",
+    "ez",
+    "boom",
+    "headshot",
+    "one tap",
+    "mvp",
+    "auto win"
+  ],
+  "regex": [
+    "\\bw+h+a+t+\\b",
+    "\\bl+e+t'?s\\s+g+o+\\b",
+    "\\bg+i+l+a+\\b",
+    "\\bo+m+g+\\b"
+  ]
+}
