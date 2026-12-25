@@ -416,7 +416,7 @@ pytest
 - [x] Redesigned responsive web workstation (Light & Broadcast Carbon dark mode, live progress, framing previews, watermark/outro WYSIWYG preview, Running Tasks console & in-app Guide)
 
 ### Next up
-- [ ] One-click desktop installer (Windows / macOS) with bundled FFmpeg, `whisper-cli`, and auto-detected GPU runtimes
+- [x] One-click desktop installer (Windows / macOS) with bundled FFmpeg, `whisper-cli`, and auto-detected GPU runtimes
 - [ ] DaVinci Resolve & Premiere Pro timeline exports (`.fcpxml` / OpenTimelineIO) alongside Kdenlive and Shotcut
 - [ ] Closed-loop Scoreboard → highlight scoring ("Creator Taste" weighting learned from 24h/72h views and Clip Studio edits)
 - [ ] Shareable OmniClips Packs (bundled `.ass` caption styles, `vocab_overrides.json`, supercut lexicons, and publish rules)
