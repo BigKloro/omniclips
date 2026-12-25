@@ -709,6 +709,11 @@ code {
   background-color: var(--success);
 }
 
+.status-dot.checking {
+  background-color: currentColor;
+  opacity: 0.4;
+}
+
 .conn-dot.offline,
 .status-dot.offline {
   background-color: var(--danger);

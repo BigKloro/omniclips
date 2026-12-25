@@ -88,3 +88,6 @@ frontend/.vite/
 AGENTS.md
 CLAUDE.md
 context/
+
+# Desktop installer build output
+build/

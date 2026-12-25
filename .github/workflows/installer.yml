@@ -1,0 +1,93 @@
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["installer/**"]  # manual runs only work once this file is on main
+    tags: ["v*"]
+
+# A newer push replaces the run in progress.
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install uv
+      - name: Install Vulkan SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sdk = "$env:RUNNER_TEMP\vk"
+          curl.exe -fsSL -o vk.exe https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkan_sdk.exe
+          if ((Get-FileHash vk.exe).Hash -ne "05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102") { throw "Vulkan SDK checksum mismatch" }
+          .\vk.exe --root $sdk --accept-licenses --default-answer --confirm-command install copy_only=1 | Out-Null
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o inno.exe https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+          if ((Get-FileHash inno.exe).Hash -ne "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732") { throw "Inno Setup checksum mismatch" }
+          $dir = "$env:RUNNER_TEMP\inno"
+          Start-Process -Wait .\inno.exe -ArgumentList "/PORTABLE=1", "/VERYSILENT", "/CURRENTUSER", "/DIR=$dir"
+          "ISCC=$dir\ISCC.exe" >> $env:GITHUB_ENV
+      - run: python installer/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omniclips-${{ runner.os }}
+          path: build/dist/*
+          if-no-files-found: error
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 20
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\OmniClips"
+          Start-Process -Wait (Get-Item build\dist\*.exe).FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          python installer/smoke_test.py build/whisper.cpp/samples/jfk.wav "$app\bin\ffmpeg.exe" "$app\python\pythonw.exe" "$app\app\installer\launcher.py"
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 20
+        run: |
+          hdiutil attach build/dist/*.dmg -mountpoint /tmp/omniclips-dmg -nobrowse
+          cp -R /tmp/omniclips-dmg/OmniClips.app /Applications/
+          codesign --verify --deep --strict /Applications/OmniClips.app
+          APP=/Applications/OmniClips.app/Contents
+          python installer/smoke_test.py build/whisper.cpp/samples/jfk.wav "$APP/Resources/bin/ffmpeg" "$APP/MacOS/OmniClips"
+          codesign --verify --deep --strict /Applications/OmniClips.app
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # Draft on purpose: a person tests the installers before publishing.
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

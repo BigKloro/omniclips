@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -24,12 +25,14 @@ from audio.stem_cleaner import StemCleaner
 from audio.transcriber import (
     DEFAULT_INITIAL_PROMPT_MAX_CHARS,
     Transcriber,
+    count_whisper_cpp_prompt_tokens,
     normalize_whisper_cpp,
     normalize_whisper_stable,
     truncate_initial_prompt,
 )
 from orchestrator import OmniClipsOrchestrator, load_config
 from schemas import AppConfig, ClipSpec, JobManifest, TranscriptDocument
+from vision.curation_modes import _match_lexicon_hits, load_supercut_lexicon
 
 
 def _write_pcm_wav(path: Path, *, sample_rate: int = 16000, channels: int = 1) -> Path:
@@ -318,7 +321,7 @@ class TestTranscriber(unittest.TestCase):
             self.assertIn("--vad", cmd)
             self.assertIn("-vm", cmd)
             self.assertEqual(cmd[cmd.index("-vm") + 1], str(vad_model))
-            self.assertIn("--no-context", cmd)
+            self.assertEqual(cmd[cmd.index("--max-context") + 1], "0")
             self.assertEqual(cmd[cmd.index("--temperature") + 1], "0")
             self.assertEqual(cmd[cmd.index("--beam-size") + 1], "5")
             self.assertEqual(cmd[cmd.index("-l") + 1], "auto")
@@ -407,6 +410,70 @@ class TestTranscriber(unittest.TestCase):
             self.assertTrue(payload["audio_path"].endswith("asr_input_16k.wav"))
             self.assertEqual(doc.backend, "whisper_stable")
             self.assertEqual([w.word for w in doc.words], ["Yo", "chat"])
+
+    def test_whisper_cpp_context_fits_only_the_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            model = tmp_dir / "ggml.bin"
+            vocab = [b"G", b"TA", b" ", b" 6", b",", b" L", b"uc", b"ia", b""]
+            model.write_bytes(
+                b"lmgg" + bytes(44) + struct.pack("<2i", 2, 3) + bytes(24)
+                + struct.pack("<i", len(vocab))
+                + b"".join(struct.pack("<I", len(t)) + t for t in vocab)
+            )
+            self.assertEqual(count_whisper_cpp_prompt_tokens(model, "GTA 6, Lucia"), 7)
+
+            transcriber = Transcriber(_make_test_config(tmp_dir))
+
+            def build(**kwargs) -> list[str]:
+                return transcriber.build_whisper_cpp_command(
+                    tmp_dir / "a.wav", tmp_dir / "out", model_path=model, **kwargs
+                )
+
+            cmd = build(initial_prompt="GTA 6, Lucia")
+            self.assertIn("--carry-initial-prompt", cmd)
+            self.assertEqual(cmd[cmd.index("--max-context") + 1], "8")
+
+            cmd = build(initial_prompt="")
+            self.assertNotIn("--carry-initial-prompt", cmd)
+            self.assertEqual(cmd[cmd.index("--max-context") + 1], "0")
+
+            cmd = build(initial_prompt="GTA 6, Lucia", condition_on_previous_text=True)
+            self.assertNotIn("--max-context", cmd)
+
+    def test_transcribe_saves_vocab_overrides_and_keywords_still_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg = _make_test_config(tmp_dir)
+            cfg.venvs.whisper_stable_python = Path(sys.executable)
+            cfg.audio.vocab_overrides_path.write_text(
+                json.dumps({"gtav": "GTA 6", "lusia": "Lucia"}), encoding="utf-8"
+            )
+            vocals = _write_pcm_wav(tmp_dir / "vocals.wav", sample_rate=16000, channels=1)
+            manifest = JobManifest(
+                job_id="vocab", source_path=tmp_dir / "vid.mp4", vocals_path=vocals
+            )
+            tokens = ["play", "gtav,", "lusia"]
+            words = [{"word": t, "start": i, "end": i + 0.9} for i, t in enumerate(tokens)]
+            segment = {"id": 0, "start": 0, "end": 3, "text": " ".join(tokens), "words": words}
+
+            def fake_run(cmd: list[str], backend_label: str) -> None:
+                Path(json.loads(cmd[3])["out_json"]).write_text(
+                    json.dumps({"language": "en", "segments": [segment]}), encoding="utf-8"
+                )
+
+            transcriber = Transcriber(cfg)
+            with patch.object(transcriber, "_run_subprocess", side_effect=fake_run):
+                transcriber.transcribe(manifest, backend="whisper_stable")
+
+            doc = TranscriptDocument.load(manifest.transcript_path)
+            self.assertEqual([w.word for w in doc.words], ["play", "GTA 6,", "Lucia"])
+            self.assertEqual(doc.segments[0].words, doc.words)
+            self.assertEqual(doc.segments[0].text, "play GTA 6, Lucia")
+            self.assertEqual((doc.words[1].start, doc.words[1].end), (1.0, 1.9))
+            for keyword in ("gta", "gta 6"):
+                lexicon = load_supercut_lexicon(None, [keyword])
+                self.assertEqual(_match_lexicon_hits(doc.words, lexicon), [(1, 1, keyword)])
 
     def test_both_backends_produce_identical_word_schema(self) -> None:
         audio_path = Path("vocals.wav")

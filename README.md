@@ -150,6 +150,12 @@ The web UI can run on the same machine (Vite proxy) or be hosted (e.g. on Vercel
 
 ## ⚡ Quick start
 
+### Desktop app
+
+The Windows (x64) and macOS (Apple Silicon) installers bundle Python, FFmpeg and `whisper-cli`, and use your GPU through Vulkan or Metal when there is one. The speech model (874 MB) downloads on first launch. Demucs, diarization, upscaling and RIFE still need the manual setup below.
+
+To build an installer yourself, see [`installer/README.md`](installer/README.md). To run from source, continue here.
+
 ### Prerequisites
 
 | Requirement | Notes |
@@ -198,7 +204,7 @@ curl.exe -L "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-siler
 curl.exe -L "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx" -o bin/models/face_detection_yunet_2023mar.onnx
 ```
 
-Download the `whisper-cli` binary (`whisper-cli.exe` on Windows) from [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases) and place it in `./bin/`. For optional binaries and isolated ML environments, see [Advanced setup](#-advanced-setup).
+Download the `whisper-cli` binary (`whisper-cli.exe` on Windows), v1.8.1 or newer, from [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases) and place it in `./bin/`. For optional binaries and isolated ML environments, see [Advanced setup](#-advanced-setup).
 
 > **Demucs note:** `pipeline.enable_demucs` defaults to `true` in `config.yaml`. Create `.venvs/demucs` (see [Advanced setup](#-advanced-setup)) for vocal isolation and stem remixing, or set `pipeline.enable_demucs: false` to transcribe directly from source audio.
 
@@ -383,6 +389,7 @@ omniclips/
 ├── post/                  # upscaling, 60 fps, Kdenlive / Shotcut exporters
 ├── web/bridge.py          # FastAPI bridge for the web UI
 ├── frontend/              # React + Vite web workstation
+├── installer/             # desktop installer build + launcher
 ├── lexicons/              # keyword-supercut word lists
 ├── tests/                 # pytest suite
 ├── docs/                  # README assets (logo, screenshots, demo)

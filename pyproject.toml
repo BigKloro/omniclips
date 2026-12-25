@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "omniclips"
-version = "0.2.0"
+version = "0.3.1"
 description = "OmniClips Studio: Modular 5-stage automated vertical video clipping workstation with RFC-001 local-first ASR."
 readme = "README.md"
 license = { file = "LICENSE" }

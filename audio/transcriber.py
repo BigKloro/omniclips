@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import struct
 import subprocess
 import sys
 import wave
@@ -129,6 +130,33 @@ def truncate_initial_prompt(
     if not result:
         result = prefix.rstrip(" ,;") or prefix
     return result
+
+
+# Same word split as `tokenize()` in whisper.cpp, on UTF-8 bytes.
+_CPP_WORD_RE = re.compile(
+    rb"'s|'t|'re|'ve|'m|'ll|'d| ?[A-Za-z]+| ?[0-9]+| ?[^\sA-Za-z0-9]+|\s+(?!\S)|\s+"
+)
+
+
+def count_whisper_cpp_prompt_tokens(model_path: Path, prompt: str) -> int:
+    """Count `prompt` tokens as whisper.cpp does, using the vocabulary inside the ggml model file."""
+    with model_path.open("rb") as fh:
+        header = fh.read(56)  # magic, 11 hyperparameters, then the mel filter shape
+        if len(header) < 56 or header[:4] != b"lmgg":
+            raise ValueError(f"Not a ggml whisper model: '{model_path}'")
+        n_mel, n_fft = struct.unpack("<2i", header[48:])
+        fh.seek(n_mel * n_fft * 4, 1)
+        (n_vocab,) = struct.unpack("<i", fh.read(4))
+        vocab = {fh.read(struct.unpack("<I", fh.read(4))[0]) for _ in range(n_vocab)}
+
+    count = 0
+    for word in _CPP_WORD_RE.findall(prompt.encode("utf-8")):
+        pos = 0
+        while pos < len(word):
+            end = next((e for e in range(len(word), pos, -1) if word[pos:e] in vocab), None)
+            count += end is not None
+            pos = end or pos + 1
+    return count
 
 
 def _is_16k_mono_pcm_wav(path: Path) -> bool:
@@ -386,6 +414,29 @@ def normalize_whisper_cpp(
     )
 
 
+def _apply_vocab_overrides(transcript: TranscriptDocument, path: Path) -> TranscriptDocument:
+    """Return `transcript` with vocab overrides applied to segment words, segment text and flat words."""
+    from assembly.captions import normalize_transcript_words
+
+    segments: list[TranscriptSegment] = []
+    for seg in transcript.segments:
+        words = [
+            WordTimestamp.model_validate(w)
+            for w in normalize_transcript_words([w.model_dump() for w in seg.words], path)
+        ]
+        if words != seg.words:
+            text = " ".join(w.word for w in words)
+            seg = seg.model_copy(update={"words": words, "text": text})
+        segments.append(seg)
+    return TranscriptDocument.from_segments(
+        backend=transcript.backend,
+        audio_path=transcript.audio_path,
+        segments=segments,
+        language=transcript.language,
+        diarized=transcript.diarized,
+    )
+
+
 class Transcriber:
     """Runs isolated `whisper_cpp` or `whisper_stable` ASR and emits `transcript.json`."""
 
@@ -444,7 +495,17 @@ class Transcriber:
         if resolved_vad:
             cmd.extend(["--vad", "-vm", str(resolved_vad_model)])
         if not resolved_cond_prev:
-            cmd.append("--no-context")
+            # whisper-cli has no --no-context flag, and a zero context also disables `--prompt`.
+            # Leave room for exactly the prompt (plus one marker token) and re-send it for every
+            # window, so no earlier text fits in the context.
+            max_context = 0
+            if safe_prompt:
+                try:
+                    max_context = count_whisper_cpp_prompt_tokens(resolved_model, safe_prompt) + 1
+                    cmd.append("--carry-initial-prompt")
+                except (OSError, ValueError, struct.error) as exc:
+                    logger.warning("[Stage 2] Ignoring initial_prompt for whisper.cpp: %s", exc)
+            cmd.extend(["--max-context", str(max_context)])
         cmd.extend(
             [
                 "--temperature",
@@ -458,7 +519,8 @@ class Transcriber:
         if safe_prompt:
             cmd.extend(["--prompt", safe_prompt])
         if resolved_threads is not None:
-            cmd.extend(["-t", str(resolved_threads)])
+            # More threads than CPUs makes ggml spin-wait: minutes instead of seconds.
+            cmd.extend(["-t", str(min(resolved_threads, os.cpu_count() or 1))])
         cmd.extend(["--output-json-full", "-of", str(output_prefix)])
         return cmd
 
@@ -699,11 +761,7 @@ class Transcriber:
         vocab_path = self.config.audio.vocab_overrides_path
         if vocab_path is not None and vocab_path.is_file():
             try:
-                from assembly.captions import apply_vocab_overrides, load_vocab_overrides
-
-                overrides = load_vocab_overrides(vocab_path)
-                if overrides:
-                    transcript = apply_vocab_overrides(transcript, overrides)
+                transcript = _apply_vocab_overrides(transcript, vocab_path)
             except Exception as exc:
                 logger.warning("[Stage 2] Failed applying vocab overrides '%s': %s", vocab_path, exc)
 

@@ -832,6 +832,9 @@ def _match_lexicon_hits(
     lexicon: SupercutLexicon,
 ) -> list[tuple[int, int, str]]:
     """Return sorted non-overlapping `(start_idx, end_idx, matched_label)` word-span hits."""
+    # Vocab overrides can merge several words into one entry ("GTA 6"); match on its parts.
+    owners = [i for i, w in enumerate(words) for _ in w.word.split()]
+    words = [w.model_copy(update={"word": tok}) for w in words for tok in w.word.split()]
     if not words:
         return []
 
@@ -922,7 +925,12 @@ def _match_lexicon_hits(
                     hits.append((s_w, e_w, m.group(0)))
 
     hits.sort(key=lambda item: (item[0], item[1]))
-    return hits
+    merged_hits: list[tuple[int, int, str]] = []
+    for start, end, label in hits:
+        # Two hits inside the same merged entry count once.
+        if not merged_hits or owners[start] > merged_hits[-1][1]:
+            merged_hits.append((owners[start], owners[end], label))
+    return merged_hits
 
 
 def _snap_window_clear_of_words(

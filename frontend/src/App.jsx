@@ -157,7 +157,9 @@ export default function App() {
   });
   const [hubSubTab, setHubSubTab] = useState('exports');
   const [guideAnchor, setGuideAnchor] = useState('');
-  const [connected, setConnected] = useState(false);
+  // null until the first health check answers
+  const [connected, setConnected] = useState(null);
+  const connState = connected === null ? 'checking' : connected ? 'online' : 'offline';
   const [tunnelModalOpen, setTunnelModalOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [theme, setTheme] = useState(() => {
@@ -887,12 +889,12 @@ export default function App() {
             <button
               type="button"
               className="conn-btn"
-              aria-label={connected ? 'Backend connected' : 'Backend offline'}
+              aria-label={{ checking: 'Connecting to backend', online: 'Backend connected', offline: 'Backend offline' }[connState]}
               title="Backend connection"
               onClick={() => setTunnelModalOpen(true)}
             >
-              <span className={`status-dot ${connected ? 'online' : 'offline'}`} aria-hidden="true" />
-              <span className="conn-label">{connected ? apiBaseLabel : 'Offline'}</span>
+              <span className={`status-dot ${connState}`} aria-hidden="true" />
+              <span className="conn-label">{{ checking: 'Connecting…', online: apiBaseLabel, offline: 'Offline' }[connState]}</span>
             </button>
           </div>
         </div>
@@ -934,7 +936,7 @@ export default function App() {
           )}
         </div>
 
-        {!connected && (
+        {connected === false && (
           <div className="alert-banner">
             <div className="row">
               <WifiOff size={18} color="var(--crimson)" />

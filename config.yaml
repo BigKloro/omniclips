@@ -8,39 +8,39 @@ pipeline:
   enable_editly_compilation: false
 paths:
   data_dir: data
-  raw_dir: data\raw
-  work_dir: data\work
-  exports_dir: data\exports
+  raw_dir: data/raw
+  work_dir: data/work
+  exports_dir: data/exports
   vendor_dir: vendor
-  ytdlp_archive: data\raw\archive.txt
+  ytdlp_archive: data/raw/archive.txt
   ytdlp_cookies: cookies.txt
 venvs:
-  demucs_python: .venvs\demucs\Scripts\python.exe
-  whisper_stable_python: .venvs\whisper_stable\Scripts\python.exe
-  diarization_python: .venvs\pyannote\Scripts\python.exe
-  rife_python: .venvs\practical_rife\Scripts\python.exe
+  demucs_python: .venvs/demucs/Scripts/python.exe
+  whisper_stable_python: .venvs/whisper_stable/Scripts/python.exe
+  diarization_python: .venvs/pyannote/Scripts/python.exe
+  rife_python: .venvs/practical_rife/Scripts/python.exe
 binaries:
   ffmpeg: ffmpeg
   ffprobe: ffprobe
   yt_dlp: yt-dlp
-  deep_filter: vendor\deepfilternet\deep-filter.exe
-  whisper_cpp: bin\whisper-cli
-  whisper_cpp_model: bin\models\ggml-large-v3-turbo-q8_0.bin
-  whisper_cpp_vad_model: bin\models\ggml-silero-v5.1.2.bin
-  realesrgan_ncnn_vulkan: vendor\realesrgan-ncnn-vulkan\realesrgan-ncnn-vulkan.exe
-  rife_ncnn_vulkan: vendor\rife-ncnn-vulkan\rife-ncnn-vulkan.exe
+  deep_filter: vendor/deepfilternet/deep-filter.exe
+  whisper_cpp: bin/whisper-cli
+  whisper_cpp_model: bin/models/ggml-large-v3-turbo-q8_0.bin
+  whisper_cpp_vad_model: bin/models/ggml-silero-v5.1.2.bin
+  realesrgan_ncnn_vulkan: vendor/realesrgan-ncnn-vulkan/realesrgan-ncnn-vulkan.exe
+  rife_ncnn_vulkan: vendor/rife-ncnn-vulkan/rife-ncnn-vulkan.exe
   node: node
   npx: npx
 vendor_repos:
-  whisper_cpp: vendor\whisper.cpp
-  deepfilternet: vendor\deepfilternet
-  ai_shorts_generator: vendor\AI-Youtube-Shorts-Generator
-  editly: vendor\editly
-  mediabunny: vendor\mediabunny
-  realesrgan_ncnn_vulkan: vendor\realesrgan-ncnn-vulkan
-  practical_rife: vendor\Practical-RIFE
-  opencut: vendor\OpenCut
-  opencut_fallback: vendor\opencut-classic
+  whisper_cpp: vendor/whisper.cpp
+  deepfilternet: vendor/deepfilternet
+  ai_shorts_generator: vendor/AI-Youtube-Shorts-Generator
+  editly: vendor/editly
+  mediabunny: vendor/mediabunny
+  realesrgan_ncnn_vulkan: vendor/realesrgan-ncnn-vulkan
+  practical_rife: vendor/Practical-RIFE
+  opencut: vendor/OpenCut
+  opencut_fallback: vendor/opencut-classic
 integrations:
   obs_websocket:
     host: 127.0.0.1
@@ -115,7 +115,7 @@ highlights:
   gemini_fallback_to_heuristic: true
 vision:
   detector_backend: auto
-  yunet_model_path: bin\models\face_detection_yunet_2023mar.onnx
+  yunet_model_path: bin/models/face_detection_yunet_2023mar.onnx
   sample_fps: 5.0
   min_face_confidence: 0.6
   track_memory_sec: 1.5
@@ -225,17 +225,17 @@ assembly:
     apply_tracking_geometry: true
     apply_audio_filters: true
   branding:
-    assets_dir: assets\branding
+    assets_dir: assets/branding
     watermark:
       enabled: true
-      image_path: assets\branding\Watermark New Model MotionKlip.png
+      image_path: assets/branding/Watermark New Model MotionKlip.png
       scale: 0.9
       opacity: 0.9
       offset_x: 0
       offset_y: 0
     outro:
       enabled: true
-      video_path: assets\branding\GTAVI_OutroVideo.mov
+      video_path: assets/branding/GTAVI_OutroVideo.mov
       scale: 1.0
       opacity: 1.0
 ingest:

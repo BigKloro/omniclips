@@ -1820,7 +1820,7 @@ def create_app(
             ("/rerender", "/translate", "/enhance", "/exports/client", "/exports/compilation")
         )
 
-    app = FastAPI(title="OmniClips Studio Web Bridge", version="0.2.0")
+    app = FastAPI(title="OmniClips Studio Web Bridge", version="0.3.1")
 
     @app.middleware("http")
     async def _security_middleware(request: Request, call_next: Any) -> Any:
