@@ -57,6 +57,9 @@ integrations:
     mp4: true
     kdenlive: true
     shotcut: true
+    fcpxml: true
+    otio: true
+    premiere_xml: true
 audio:
   asr_backend: null
   language: auto
@@ -222,6 +225,7 @@ assembly:
   nle_export:
     use_absolute_paths: true
     emit_timeline_subtitles: true
+    emit_timeline_srt: true
     apply_tracking_geometry: true
     apply_audio_filters: true
   branding:
@@ -291,6 +295,18 @@ scoreboard:
   enabled: true
   auto_log_on_export: true
   csv_path: ./data/scoreboard.csv
+creator_taste:
+  enabled: true
+  auto_update: true
+  profile_path: ./data/creator_taste_profile.json
+  edits_log_path: ./data/creator_taste_edits.jsonl
+  min_samples: 3
+  prior_strength: 6.0
+  max_score_adjustment: 12.0
+  inject_into_llm_prompt: true
+packs:
+  packs_dir: ./data/packs
+  builtin_dir: ./packs
 llm:
   provider: gemini
   model: gemini-4-hydrogen

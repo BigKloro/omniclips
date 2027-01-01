@@ -275,6 +275,39 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getTaste: () => apiFetch('/api/taste'),
+  fitTaste: () => apiFetch('/api/taste/fit', { method: 'POST' }),
+  resetTaste: (clearEdits = false) =>
+    apiFetch(`/api/taste/reset?clear_edits=${clearEdits ? 'true' : 'false'}`, {
+      method: 'POST',
+    }),
+  listPacks: () => apiFetch('/api/packs'),
+  getPack: (packId) => apiFetch(`/api/packs/${encodeURIComponent(packId)}`),
+  exportPack: (payload) =>
+    apiFetch('/api/packs/export', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  importPack: (file, filename = '') => {
+    const chosenName = filename || (file && file.name) || 'pack.ocpack.zip';
+    const blob = file instanceof Blob ? file : new Blob([file]);
+    return apiFetch(`/api/packs/import?filename=${encodeURIComponent(chosenName)}`, {
+      method: 'POST',
+      body: blob,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+    });
+  },
+  applyPack: (packId, payload) =>
+    apiFetch(`/api/packs/${encodeURIComponent(packId)}/apply`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deletePack: (packId) =>
+    apiFetch(`/api/packs/${encodeURIComponent(packId)}`, {
+      method: 'DELETE',
+    }),
   obsStatus: () => apiFetch('/api/obs/status'),
   obsStart: (payload = {}) =>
     apiFetch('/api/obs/start', {

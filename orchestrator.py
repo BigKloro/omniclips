@@ -3244,6 +3244,12 @@ class OmniClipsOrchestrator:
                 manifest.exports["kdenlive"] = job_exports / f"{manifest.job_id}.kdenlive"
             if formats.shotcut:
                 manifest.exports["shotcut"] = job_exports / f"{manifest.job_id}.mlt"
+            if formats.fcpxml:
+                manifest.exports["fcpxml"] = job_exports / f"{manifest.job_id}.fcpxml"
+            if formats.otio:
+                manifest.exports["otio"] = job_exports / f"{manifest.job_id}.otio"
+            if formats.premiere_xml:
+                manifest.exports["premiere_xml"] = job_exports / f"{manifest.job_id}_premiere.xml"
 
             logger.info("[Stage 5] Dry-run Enhance & Export: exports=%s", sorted(manifest.exports.keys()))
             self._record_stage(manifest, StageName.ENHANCE_EXPORT)
@@ -3597,6 +3603,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--outro-path", type=Path, default=None, help="Custom outro video path")
     parser.add_argument("--outro-scale", type=float, default=None, help="Outro video resize scale factor (0.1..2.0)")
     parser.add_argument("--outro-opacity", type=float, default=None, help="Outro video opacity (0.0..1.0)")
+    parser.add_argument(
+        "--pack",
+        type=str,
+        default=None,
+        help="Apply a shareable OmniClips Pack ID or file path ephemerally for this run",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Run stage skeleton without writing files")
     return parser
 
@@ -3633,7 +3645,258 @@ def build_scoreboard_arg_parser() -> argparse.ArgumentParser:
     p_upd.add_argument("--notes", type=str, default=None, help="Editorial notes")
 
     sub.add_parser("report", parents=[config_parent], help="Print grouped scoreboard analytics report")
+
+    p_taste = sub.add_parser(
+        "taste",
+        parents=[config_parent],
+        help="Inspect, recompute, or reset the closed-loop Creator Taste profile",
+    )
+    p_taste.add_argument("--fit", action="store_true", help="Recompute and save the taste profile now")
+    p_taste.add_argument("--reset", action="store_true", help="Reset learned taste weights to neutral defaults")
+    p_taste.add_argument(
+        "--clear-edits",
+        action="store_true",
+        help="Also delete logged Clip Studio edit events when used with --reset",
+    )
     return parser
+
+
+def _format_taste_status(profile: Any, *, enabled: bool, active: bool, edits_count: int) -> str:
+    state = "active" if active else ("learning" if enabled else "disabled")
+    lines = [
+        f"Creator Taste status: {state}",
+        f"  Samples: {profile.sample_count} (scoreboard={profile.scoreboard_samples}, edits={profile.edit_samples}, log_events={edits_count})",
+        f"  Confidence: {profile.confidence:.0%}",
+        f"  Preferred duration: {profile.preferred_duration_sec:.1f}s | pace: {profile.preferred_wps:.2f} words/s",
+        f"  Preferred framing: {profile.preferred_crop_mode or 'neutral'}",
+        "  Weights: "
+        + ", ".join(f"{k}={v:.2f}x" for k, v in profile.weights.model_dump().items()),
+    ]
+    if profile.boost_keywords:
+        lines.append("  Boost keywords: " + ", ".join(f"{k}({v:+.2f})" for k, v in profile.boost_keywords.items()))
+    if profile.penalty_keywords:
+        lines.append(
+            "  Penalty keywords: " + ", ".join(f"{k}({v:+.2f})" for k, v in profile.penalty_keywords.items())
+        )
+    if profile.insights:
+        lines.append("  Insights:")
+        for insight in profile.insights:
+            lines.append(f"    - {insight}")
+    return "\n".join(lines)
+
+
+def build_taste_arg_parser() -> argparse.ArgumentParser:
+    """Build the CLI parser for `orchestrator.py taste [status|fit|reset]`."""
+    config_parent = argparse.ArgumentParser(add_help=False)
+    config_parent.add_argument(
+        "--config",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Path to config.yaml",
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="orchestrator.py taste",
+        parents=[config_parent],
+        description="OmniClips Studio closed-loop Creator Taste CLI",
+    )
+    sub = parser.add_subparsers(dest="taste_action")
+    sub.add_parser("status", parents=[config_parent], help="Show current Creator Taste profile")
+    sub.add_parser("fit", parents=[config_parent], help="Recompute and save Creator Taste profile")
+    p_reset = sub.add_parser("reset", parents=[config_parent], help="Reset Creator Taste weights to neutral")
+    p_reset.add_argument(
+        "--clear-edits",
+        action="store_true",
+        help="Also delete logged Clip Studio edit events",
+    )
+    return parser
+
+
+def _run_taste_cli(
+    argv: Sequence[str],
+    *,
+    default_config: Path = Path("config.yaml"),
+) -> int:
+    from vision.creator_taste import CreatorTasteEngine
+
+    parser = build_taste_arg_parser()
+    args = parser.parse_args(list(argv))
+    config_path = getattr(args, "config", default_config)
+    config = load_config(config_path)
+    engine = CreatorTasteEngine(config)
+    action = args.taste_action or "status"
+
+    if action == "reset":
+        profile = engine.reset(clear_edits=bool(getattr(args, "clear_edits", False)))
+        print(f"Reset Creator Taste profile -> '{engine.profile_path}'")
+    elif action == "fit":
+        profile = engine.fit_and_save()
+        print(f"Fitted Creator Taste profile -> '{engine.profile_path}'")
+    else:
+        profile = engine.load_profile() or engine.fit()
+
+    active = engine.load_active_profile() is not None
+    edits_count = len(engine.load_edit_events())
+    print(_format_taste_status(profile, enabled=config.creator_taste.enabled, active=active, edits_count=edits_count))
+    return 0
+
+
+def build_pack_arg_parser() -> argparse.ArgumentParser:
+    """Build the CLI parser for `orchestrator.py pack list|export|inspect|import|apply|delete`."""
+    config_parent = argparse.ArgumentParser(add_help=False)
+    config_parent.add_argument(
+        "--config",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Path to config.yaml",
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="orchestrator.py pack",
+        parents=[config_parent],
+        description="OmniClips Studio Shareable Packs CLI",
+    )
+    sub = parser.add_subparsers(dest="pack_action", required=True)
+
+    sub.add_parser("list", parents=[config_parent], help="List installed and built-in packs")
+
+    p_exp = sub.add_parser("export", parents=[config_parent], help="Bundle current workspace into a shareable pack")
+    p_exp.add_argument("--id", dest="pack_id", type=str, default=None, help="Pack slug ID (defaults to slugified name)")
+    p_exp.add_argument("--name", type=str, required=True, help="Display name")
+    p_exp.add_argument("--version", type=str, default="1.0.0", help="Pack semantic version")
+    p_exp.add_argument("--author", type=str, default="", help="Author handle")
+    p_exp.add_argument("--description", type=str, default="", help="Short pack description")
+    p_exp.add_argument("--tags", type=str, default="", help="Comma-separated tags")
+    p_exp.add_argument("--output", type=Path, default=None, help="Output .ocpack.zip or .ocpack.json path")
+    p_exp.add_argument("--no-captions", action="store_true", help="Exclude caption style & .ass template")
+    p_exp.add_argument("--no-vocab", action="store_true", help="Exclude vocab_overrides.json")
+    p_exp.add_argument("--no-lexicons", action="store_true", help="Exclude supercut lexicons")
+    p_exp.add_argument("--no-publish", action="store_true", help="Exclude publish thresholds & campaign rules")
+    p_exp.add_argument("--lexicons", type=str, default=None, help="Comma-separated lexicon names to include")
+
+    p_ins = sub.add_parser("inspect", parents=[config_parent], help="Inspect a pack by ID or file path")
+    p_ins.add_argument("target", type=str, help="Pack ID or path to .ocpack.zip / .ocpack.json")
+
+    p_imp = sub.add_parser("import", parents=[config_parent], help="Validate and install a pack file")
+    p_imp.add_argument("file", type=Path, help="Path to .ocpack.zip or .ocpack.json")
+    p_imp.add_argument("--apply", action="store_true", help="Also apply pack after importing")
+    p_imp.add_argument("--mode", choices=("merge", "replace"), default="merge", help="Apply mode (default: merge)")
+
+    p_app = sub.add_parser("apply", parents=[config_parent], help="Apply a pack to the workspace")
+    p_app.add_argument("target", type=str, help="Pack ID or file path")
+    p_app.add_argument("--mode", choices=("merge", "replace"), default="merge", help="Merge or replace vocab/lexicons")
+    p_app.add_argument("--components", type=str, default=None, help="Comma-separated subset: captions,vocab,lexicons,publish")
+    p_app.add_argument("--no-persist", action="store_true", help="Do not persist changes to config.yaml")
+
+    p_del = sub.add_parser("delete", parents=[config_parent], help="Delete a user-installed pack")
+    p_del.add_argument("pack_id", type=str, help="User pack ID to delete")
+    return parser
+
+
+def _run_pack_cli(
+    argv: Sequence[str],
+    *,
+    default_config: Path = Path("config.yaml"),
+) -> int:
+    from post.packs import (
+        PackManager,
+        parse_pack_bytes,
+        serialize_pack_json,
+        serialize_pack_zip,
+        slugify_pack_id,
+    )
+
+    parser = build_pack_arg_parser()
+    args = parser.parse_args(list(argv))
+    config_path = getattr(args, "config", default_config)
+    config = load_config(config_path)
+    manager = PackManager(config, config_path=config_path)
+
+    if args.pack_action == "list":
+        packs = manager.list_packs()
+        if not packs:
+            print("No OmniClips Packs found.")
+            return 0
+        for item in packs:
+            origin = "built-in" if item["builtin"] else "user"
+            comps = ",".join(item["components"]) or "empty"
+            print(f"{item['pack_id']} ({item['version']}, {origin}) — {item['name']} [{comps}]")
+        return 0
+
+    if args.pack_action == "export":
+        pack_id = args.pack_id or slugify_pack_id(args.name)
+        tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+        lex_names = [n.strip() for n in args.lexicons.split(",") if n.strip()] if args.lexicons else None
+        pack = manager.build_pack_from_workspace(
+            pack_id=pack_id,
+            name=args.name,
+            version=args.version,
+            author=args.author,
+            description=args.description,
+            tags=tags,
+            include_captions=not args.no_captions,
+            include_vocab=not args.no_vocab,
+            include_lexicons=not args.no_lexicons,
+            include_publish=not args.no_publish,
+            lexicon_names=lex_names,
+        )
+        saved_path = manager.save_pack(pack)
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            if args.output.suffix.lower() == ".json":
+                args.output.write_bytes(serialize_pack_json(pack))
+            else:
+                args.output.write_bytes(serialize_pack_zip(pack))
+            print(f"Exported pack '{pack.metadata.pack_id}' -> '{args.output}' (installed at '{saved_path}')")
+        else:
+            print(f"Exported pack '{pack.metadata.pack_id}' -> '{saved_path}'")
+        return 0
+
+    if args.pack_action == "inspect":
+        pack, is_builtin = manager.load_pack(args.target)
+        print(
+            f"Pack: {pack.metadata.name} ({pack.metadata.pack_id} v{pack.metadata.version}, "
+            f"{'built-in' if is_builtin else 'user'})"
+        )
+        if pack.metadata.author:
+            print(f"  Author: {pack.metadata.author}")
+        if pack.metadata.description:
+            print(f"  Description: {pack.metadata.description}")
+        print(f"  Captions: {'yes' if pack.captions else 'no'} | ASS template: {'yes' if pack.captions and pack.captions.ass_template else 'no'}")
+        print(f"  Vocab overrides: {len(pack.vocab_overrides or {})}")
+        print(f"  Lexicons: {', '.join(lx.name for lx in (pack.lexicons or [])) or 'none'}")
+        print(f"  Publish rules: {pack.publish.rules.name if pack.publish and pack.publish.rules else ('thresholds' if pack.publish else 'no')}")
+        return 0
+
+    if args.pack_action == "import":
+        pack = parse_pack_bytes(args.file.read_bytes(), filename=args.file.name)
+        saved_path = manager.save_pack(pack)
+        print(f"Imported pack '{pack.metadata.pack_id}' v{pack.metadata.version} -> '{saved_path}'")
+        if args.apply:
+            summary = manager.apply_pack(pack, mode=args.mode, persist_config=True)
+            print(f"Applied '{summary['pack_id']}' ({summary['mode']}): {', '.join(summary['applied_components'])}")
+        return 0
+
+    if args.pack_action == "apply":
+        pack, _ = manager.load_pack(args.target)
+        comps = [c.strip() for c in args.components.split(",") if c.strip()] if args.components else None
+        summary = manager.apply_pack(
+            pack,
+            mode=args.mode,
+            components=comps,
+            persist_config=not args.no_persist,
+        )
+        print(
+            f"Applied pack '{summary['pack_id']}' ({summary['mode']}): "
+            f"{', '.join(summary['applied_components'])} "
+            f"(vocab={summary['vocab_count']}, lexicons={len(summary['lexicons_written'])}, "
+            f"config_persisted={summary['config_persisted']})"
+        )
+        return 0
+
+    manager.delete_pack(args.pack_id)
+    print(f"Deleted pack '{args.pack_id}'")
+    return 0
 
 
 def _run_scoreboard_cli(
@@ -3642,6 +3905,7 @@ def _run_scoreboard_cli(
     default_config: Path = Path("config.yaml"),
 ) -> int:
     from post.scoreboard import ScoreboardManager, format_scoreboard_report
+    from vision.creator_taste import CreatorTasteEngine
 
     parser = build_scoreboard_arg_parser()
     args = parser.parse_args(list(argv))
@@ -3673,6 +3937,28 @@ def _run_scoreboard_cli(
         print(
             f"Updated '{updated.clip_uid}' (platform={updated.platform}, "
             f"views_24h={updated.views_24h}, views_72h={updated.views_72h})"
+        )
+        return 0
+
+    if args.scoreboard_action == "taste":
+        engine = CreatorTasteEngine(config)
+        if args.reset:
+            profile = engine.reset(clear_edits=bool(args.clear_edits))
+            print(f"Reset Creator Taste profile -> '{engine.profile_path}'")
+        elif args.fit:
+            profile = engine.fit_and_save()
+            print(f"Fitted Creator Taste profile -> '{engine.profile_path}'")
+        else:
+            profile = engine.load_profile() or engine.fit()
+        active = engine.load_active_profile() is not None
+        edits_count = len(engine.load_edit_events())
+        print(
+            _format_taste_status(
+                profile,
+                enabled=config.creator_taste.enabled,
+                active=active,
+                edits_count=edits_count,
+            )
         )
         return 0
 
@@ -3851,6 +4137,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if is_sb:
         return _run_scoreboard_cli(sb_argv, default_config=sb_default_cfg)
 
+    is_taste, taste_argv, taste_default_cfg = _split_top_level_subcommand(raw_argv, "taste")
+    if is_taste:
+        return _run_taste_cli(taste_argv, default_config=taste_default_cfg)
+
+    is_pack, pack_argv, pack_default_cfg = _split_top_level_subcommand(raw_argv, "pack")
+    if is_pack:
+        return _run_pack_cli(pack_argv, default_config=pack_default_cfg)
+
     is_disc, disc_argv, disc_default_cfg = _split_top_level_subcommand(raw_argv, "discover")
     if is_disc:
         return _run_discover_cli(disc_argv, default_config=disc_default_cfg)
@@ -3859,6 +4153,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
 
     config = load_config(args.config)
+    if args.pack:
+        from post.packs import PackManager
+
+        pack_mgr = PackManager(config, config_path=args.config)
+        pack_obj, _ = pack_mgr.load_pack(args.pack)
+        config = pack_mgr.apply_pack_ephemeral(pack_obj, work_dir=config.paths.work_dir)
     if args.only_publish_ready:
         config.publish.skip_render_below_min_score = True
     if args.llm_model:

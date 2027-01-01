@@ -1,12 +1,26 @@
 import React, { useEffect, useId, useState } from 'react';
-import { BellRing, Edit3, ExternalLink, RefreshCw } from 'lucide-react';
+import { BellRing, Edit3, ExternalLink, RefreshCw, RotateCcw } from 'lucide-react';
 import { api, safeExternalUrl } from '../api/client';
-import ModalDialog from './ModalDialog';
+import ModalDialog, { ConfirmDialog } from './ModalDialog';
 import ProgressBar from './ProgressBar';
+
+const WEIGHT_LABELS = [
+  { key: 'duration', label: 'Clip length fit' },
+  { key: 'pacing', label: 'Speaking pace' },
+  { key: 'lexical_energy', label: 'Hype wording' },
+  { key: 'rms_dynamics', label: 'Vocal loudness peaks' },
+  { key: 'hook_quality', label: '0–3s opening hook' },
+  { key: 'speaker_banter', label: 'Multi-speaker banter' },
+  { key: 'dead_air_penalty', label: 'Dead-air penalty' },
+  { key: 'heatmap', label: 'Replay heatmap' },
+];
 
 export default function ScoreboardTab({ connected = true, notify }) {
   const idPrefix = useId();
   const [data, setData] = useState({ entries: [], report: null });
+  const [taste, setTaste] = useState(null);
+  const [tasteBusy, setTasteBusy] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [editingEntry, setEditingEntry] = useState(null);
   const [formState, setFormState] = useState({
@@ -24,8 +38,12 @@ export default function ScoreboardTab({ connected = true, notify }) {
   const loadScoreboard = async () => {
     setLoading(true);
     try {
-      const res = await api.getScoreboard();
+      const [res, tasteRes] = await Promise.all([
+        api.getScoreboard(),
+        api.getTaste().catch(() => null),
+      ]);
       setData(res);
+      if (tasteRes) setTaste(tasteRes);
     } catch (err) {
       notify(`Failed loading scoreboard: ${err.message}`, 'error');
     } finally {
@@ -36,6 +54,47 @@ export default function ScoreboardTab({ connected = true, notify }) {
   useEffect(() => {
     if (connected) loadScoreboard();
   }, [connected]);
+
+  const handleToggleTaste = async (enabled) => {
+    setTasteBusy(true);
+    try {
+      await api.patchConfig({ creator_taste: { enabled } }, true);
+      const tasteRes = await api.getTaste();
+      setTaste(tasteRes);
+      notify(`Creator Taste ${enabled ? 'enabled' : 'disabled'}.`, 'success');
+    } catch (err) {
+      notify(`Failed updating Creator Taste setting: ${err.message}`, 'error');
+    } finally {
+      setTasteBusy(false);
+    }
+  };
+
+  const handleFitTaste = async () => {
+    setTasteBusy(true);
+    try {
+      const tasteRes = await api.fitTaste();
+      setTaste(tasteRes);
+      notify('Creator Taste profile recomputed.', 'success');
+    } catch (err) {
+      notify(`Failed recomputing Creator Taste: ${err.message}`, 'error');
+    } finally {
+      setTasteBusy(false);
+    }
+  };
+
+  const handleResetTaste = async () => {
+    setTasteBusy(true);
+    try {
+      const tasteRes = await api.resetTaste(false);
+      setTaste(tasteRes);
+      setConfirmResetOpen(false);
+      notify('Creator Taste weights reset to neutral defaults.', 'success');
+    } catch (err) {
+      notify(`Failed resetting Creator Taste: ${err.message}`, 'error');
+    } finally {
+      setTasteBusy(false);
+    }
+  };
 
   const openEditModal = (entry) => {
     setEditingEntry(entry);
@@ -81,6 +140,18 @@ export default function ScoreboardTab({ connected = true, notify }) {
   const overall = report.overall || {};
   const due24 = report.due_for_checkin_24h || [];
   const due72 = report.due_for_checkin_72h || [];
+
+  const tasteCfg = taste?.config || {};
+  const tasteProfile = taste?.profile || null;
+  const tasteEnabled = Boolean(tasteCfg.enabled);
+  const tasteActive = Boolean(taste?.active);
+  const minSamples = tasteCfg.min_samples ?? 5;
+  const tasteTone = tasteActive ? 'success' : tasteEnabled ? 'warn' : 'muted';
+  const tasteStatusText = tasteActive
+    ? `Active · ${Math.round((tasteProfile?.confidence || 0) * 100)}% confidence`
+    : tasteEnabled
+      ? `Learning · ${tasteProfile?.sample_count ?? 0}/${minSamples} samples`
+      : 'Disabled';
 
   return (
     <div className="stack-lg">
@@ -155,6 +226,161 @@ export default function ScoreboardTab({ connected = true, notify }) {
           ))}
         </div>
       </section>
+
+      {/* Creator Taste (Closed-Loop Scoring) */}
+      {tasteProfile && (
+        <section className="surface-sheet stack-md" aria-labelledby={`${idPrefix}-taste-heading`}>
+          <div className="section-header">
+            <div className="stack-xs">
+              <div className="row wrap" style={{ gap: 8 }}>
+                <h2 id={`${idPrefix}-taste-heading`} className="section-heading">
+                  Creator Taste (Closed-Loop Scoring)
+                </h2>
+                <span className={`status-label ${tasteTone}`} aria-live="polite">
+                  {tasteStatusText}
+                </span>
+              </div>
+              <p className="section-desc">
+                Adapts future highlight selection weights from 24h/72h views, watch retention, and Clip Studio edits.
+              </p>
+            </div>
+            <div className="row wrap" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleFitTaste}
+                disabled={tasteBusy}
+              >
+                <RefreshCw size={14} className={tasteBusy ? 'spin' : ''} /> Recompute
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setConfirmResetOpen(true)}
+                disabled={tasteBusy}
+              >
+                <RotateCcw size={14} /> Reset
+              </button>
+            </div>
+          </div>
+
+          <div className="toggle-list">
+            <div className="toggle-row">
+              <label htmlFor={`${idPrefix}-taste-enabled`}>
+                Apply learned Creator Taste weights during highlight scoring
+              </label>
+              <input
+                id={`${idPrefix}-taste-enabled`}
+                type="checkbox"
+                switch=""
+                checked={tasteEnabled}
+                disabled={tasteBusy}
+                onChange={(e) => handleToggleTaste(e.target.checked)}
+              />
+            </div>
+          </div>
+
+          <div className="metric-strip">
+            <div className="metric-cell">
+              <span className="metric-label">Preferred length</span>
+              <span className="metric-value tabular">
+                {Number(tasteProfile.preferred_duration_sec ?? 45).toFixed(1)}s
+              </span>
+              <span className="metric-sub tabular">
+                {Number(tasteProfile.preferred_wps ?? 2.9).toFixed(1)} words/s target pace
+              </span>
+            </div>
+            <div className="metric-cell">
+              <span className="metric-label">Preferred framing</span>
+              <span className="metric-value">
+                {tasteProfile.preferred_crop_mode
+                  ? tasteProfile.preferred_crop_mode.replace(/_/g, ' ')
+                  : 'Neutral'}
+              </span>
+              <span className="metric-sub">
+                Max shift ±{tasteCfg.max_score_adjustment ?? 12} pts
+              </span>
+            </div>
+            <div className="metric-cell">
+              <span className="metric-label">Feedback samples</span>
+              <span className="metric-value tabular">{tasteProfile.sample_count ?? 0}</span>
+              <span className="metric-sub tabular">
+                {tasteProfile.scoreboard_samples ?? 0} scoreboard · {tasteProfile.edit_samples ?? 0} edits
+              </span>
+            </div>
+          </div>
+
+          <div className="grid-2" style={{ alignItems: 'start' }}>
+            <div className="stack-xs" style={{ overflowX: 'auto' }}>
+              <table className="table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
+                <caption className="subheading" style={{ textAlign: 'left', marginBottom: 8 }}>
+                  Learned signal multipliers
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col" style={{ textAlign: 'left', padding: '6px 8px', borderBottom: '1px solid var(--border)' }}>
+                      Signal
+                    </th>
+                    <th scope="col" style={{ textAlign: 'right', padding: '6px 8px', borderBottom: '1px solid var(--border)' }}>
+                      Weight
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {WEIGHT_LABELS.map(({ key, label }) => {
+                    const mult = Number(tasteProfile.weights?.[key] ?? 1.0);
+                    return (
+                      <tr key={key}>
+                        <td style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)' }}>{label}</td>
+                        <td
+                          className="tabular strong"
+                          style={{ textAlign: 'right', padding: '6px 8px', borderBottom: '1px solid var(--border)' }}
+                        >
+                          {mult.toFixed(2)}x
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="stack-md">
+              <div className="stack-xs">
+                <h3 className="subheading">Insights</h3>
+                {(tasteProfile.insights || []).length === 0 ? (
+                  <p className="small muted" style={{ margin: 0 }}>No insights recorded yet.</p>
+                ) : (
+                  <ul className="stack-xs" style={{ margin: 0, paddingLeft: 18 }}>
+                    {tasteProfile.insights.map((line, idx) => (
+                      <li key={idx} className="small">{line}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {(Object.keys(tasteProfile.boost_keywords || {}).length > 0 ||
+                Object.keys(tasteProfile.penalty_keywords || {}).length > 0) && (
+                <div className="stack-xs">
+                  <h3 className="subheading">Hook keyword signals</h3>
+                  <div className="row wrap" style={{ gap: 6 }}>
+                    {Object.entries(tasteProfile.boost_keywords || {}).map(([kw, delta]) => (
+                      <span key={`b-${kw}`} className="status-label success tabular">
+                        {kw} +{Number(delta).toFixed(1)}
+                      </span>
+                    ))}
+                    {Object.entries(tasteProfile.penalty_keywords || {}).map(([kw, delta]) => (
+                      <span key={`p-${kw}`} className="status-label warn tabular">
+                        {kw} {Number(delta).toFixed(1)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 24h / 72h Check-ins Due */}
       {(due24.length > 0 || due72.length > 0) && (
@@ -264,6 +490,16 @@ export default function ScoreboardTab({ connected = true, notify }) {
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title="Reset Creator Taste weights?"
+        message="This resets all learned scoring multipliers and keyword signals back to neutral defaults. Logged scoreboard entries and Clip Studio edit events are kept so you can recompute anytime."
+        confirmLabel="Reset weights"
+        busy={tasteBusy}
+        onCancel={() => setConfirmResetOpen(false)}
+        onConfirm={handleResetTaste}
+      />
 
       {/* Edit Metrics Modal */}
       <ModalDialog

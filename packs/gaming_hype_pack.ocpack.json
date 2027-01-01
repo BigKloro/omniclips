@@ -1,0 +1,124 @@
+{
+  "schema_version": "1.0",
+  "metadata": {
+    "pack_id": "gaming_hype_pack",
+    "name": "Gaming Hype Pack",
+    "version": "1.0.0",
+    "author": "OmniClips Studio",
+    "description": "High-impact uppercase karaoke captions, gaming slang corrections, hype supercut lexicon, and tight short-form publish rules.",
+    "tags": ["gaming", "hype", "shorts", "uppercase"],
+    "created_at": "2027-01-01T00:00:00Z",
+    "min_omniclips_version": "0.4.0"
+  },
+  "captions": {
+    "style": {
+      "font_name": "Arial Black",
+      "fonts_dir": null,
+      "font_size": 80.0,
+      "outline": 7.5,
+      "shadow": 3.5,
+      "uppercase": true,
+      "anchor_mode": "auto",
+      "split_seam_offset_px": 0,
+      "fullscreen_margin_v": 460,
+      "split_margin_l": 85,
+      "split_margin_r": 145,
+      "fullscreen_margin_l": 75,
+      "fullscreen_margin_r": 170,
+      "max_words_per_chunk": 3,
+      "max_chars_per_chunk": 16,
+      "pause_split_sec": 0.4,
+      "balance_orphans": true,
+      "min_word_display_sec": 0.14,
+      "active_word_scale_y": 112,
+      "active_word_color": "#FFE033",
+      "blurred_bg_sigma": 24.0,
+      "hook_overlay": {
+        "enabled": true,
+        "duration_sec": 2.8,
+        "auto_generate_local": true,
+        "font_name": null,
+        "font_size": 64.0,
+        "box_style": "pill",
+        "max_chars_per_line": 20,
+        "max_lines": 2,
+        "fullscreen_margin_v": 280,
+        "seam_gap_px": 24,
+        "fade_in_ms": 100,
+        "fade_out_ms": 160
+      },
+      "multilang": {
+        "enabled": false,
+        "backend": "local_glossary",
+        "target_languages": [],
+        "render_translated_videos": false,
+        "glossary_path": null
+      }
+    },
+    "ass_template": "[Script Info]\nTitle: Gaming Hype Pack Caption Template\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial Black,80,&H00FFFFFF,&H0033E0FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7.5,3.5,2,75,170,460,1\nStyle: HookTitle,Arial Black,64,&H00FFFFFF,&H000000FF,&H20140F0F,&H60000000,-1,0,0,0,100,100,0,0,3,14,0,8,80,80,280,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.50,Default,,0,0,0,,SAMPLE OMNICLIPS CAPTION\n"
+  },
+  "vocab_overrides": {
+    "gg wp": "GGWP",
+    "ggwp": "GGWP",
+    "one tap": "one-tap",
+    "npc": "NPC",
+    "en pi si": "NPC",
+    "fps": "FPS",
+    "ef pi es": "FPS",
+    "gta six": "GTA 6",
+    "gta vi": "GTA 6",
+    "respawn": "respawn",
+    "glitch": "glitch",
+    "head shot": "headshot",
+    "clutch": "clutch"
+  },
+  "lexicons": [
+    {
+      "name": "gaming_hype_pack",
+      "language": "en-id",
+      "patterns": [
+        "clutch",
+        "no way",
+        "let's go",
+        "insane",
+        "headshot",
+        "one tap",
+        "ggwp",
+        "gila banget",
+        "gacor",
+        "anjay",
+        "mvp"
+      ],
+      "regex": [
+        "\\bw+h+a+t+\\b",
+        "\\bo+m+g+\\b",
+        "\\bg+i+l+a+\\b"
+      ]
+    }
+  ],
+  "publish": {
+    "enabled": true,
+    "min_publish_score": 60.0,
+    "tier_a_score": 78.0,
+    "max_dead_air_ratio": 0.16,
+    "skip_render_below_min_score": false,
+    "rules": {
+      "name": "gaming_hype",
+      "min_duration_sec": 12.0,
+      "max_duration_sec": 58.0,
+      "require_vertical_1080x1920": true,
+      "lufs_tolerance_db": 2.0,
+      "max_true_peak_dbtp": -1.0,
+      "require_creator_credit": true,
+      "credit_template": "Credit: {creator}",
+      "required_hashtags": ["#gaming", "#shorts"],
+      "banned_phrases": [
+        "free download",
+        "play early",
+        "leaked build",
+        "money glitch",
+        "afk bot"
+      ]
+    }
+  }
+}

@@ -1,8 +1,9 @@
-"""Stage 5 MLT XML project exporters for Kdenlive (`.kdenlive`) and Shotcut (`.mlt`)."""
+"""Stage 5 NLE timeline exporters: Kdenlive, Shotcut, DaVinci Resolve (FCPXML), OTIO, and Premiere XML."""
 
 import argparse
 import json
 import logging
+import re
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from fractions import Fraction
 from pathlib import Path
 from statistics import median
 from typing import Any, Sequence
+from urllib.parse import quote
 
 if __package__ in (None, ""):
     _project_root = str(Path(__file__).resolve().parent.parent)
@@ -58,6 +60,9 @@ def _add_prop(parent: ET.Element, name: str, value: str) -> ET.Element:
 
 
 def _fps_fraction(fps: float) -> tuple[int, int]:
+    for num, den in ((24000, 1001), (30000, 1001), (60000, 1001), (120000, 1001)):
+        if abs(fps - (num / den)) < 0.01:
+            return num, den
     frac = Fraction(fps).limit_denominator(1001)
     return frac.numerator, frac.denominator
 
@@ -1283,8 +1288,1344 @@ def build_shotcut_xml(
     return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode")
 
 
+_ASS_OVERRIDE_TAG_RE = re.compile(r"\{[^}]*\}")
+_ASS_HARD_BREAK_RE = re.compile(r"\\[Nn]")
+
+
+def _file_uri(path: Path | str, *, use_absolute_paths: bool = True) -> str:
+    """Return an RFC-3986 `file://` URI (or URL-encoded relative `file:` URI) for NLE interchange."""
+    p = Path(path)
+    if use_absolute_paths:
+        return p.resolve().as_uri()
+    posix_rel = p.as_posix().lstrip("./")
+    return "file:./" + quote(posix_rel, safe="/-_.~")
+
+
+def _frames_to_fcpxml_time(frames: int, fps_num: int, fps_den: int) -> str:
+    """Format an integer frame count as an exact FCPXML rational time string (`0s`, `2s`, `1001/30000s`)."""
+    if frames <= 0 or fps_num <= 0 or fps_den <= 0:
+        return "0s"
+    frac = Fraction(int(frames) * int(fps_den), int(fps_num))
+    return f"{frac.numerator}s" if frac.denominator == 1 else f"{frac.numerator}/{frac.denominator}s"
+
+
+def _compute_normalized_crop(crop: CropBox, src_w: int, src_h: int) -> dict[str, float]:
+    """Convert pixel `CropBox` coordinates into clamped percentage trims `[0.0, 100.0]`."""
+    safe_w = max(1, int(src_w))
+    safe_h = max(1, int(src_h))
+    left = max(0.0, min(100.0, (float(crop.x) / safe_w) * 100.0))
+    top = max(0.0, min(100.0, (float(crop.y) / safe_h) * 100.0))
+    right = max(0.0, min(100.0, ((safe_w - (crop.x + crop.width)) / safe_w) * 100.0))
+    bottom = max(0.0, min(100.0, ((safe_h - (crop.y + crop.height)) / safe_h) * 100.0))
+    return {
+        "left": round(left, 4),
+        "top": round(top, 4),
+        "right": round(right, 4),
+        "bottom": round(bottom, 4),
+    }
+
+
+def _strip_ass_text(raw_text: str) -> str:
+    """Strip ASS override blocks and normalize line breaks for plain-text subtitle sidecars."""
+    cleaned = _ASS_OVERRIDE_TAG_RE.sub("", raw_text or "")
+    cleaned = _ASS_HARD_BREAK_RE.sub("\n", cleaned)
+    cleaned = cleaned.replace(r"\h", " ")
+    lines = [" ".join(line.split()) for line in cleaned.splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def _format_srt_timestamp(ms: int) -> str:
+    """Format milliseconds as SubRip `HH:MM:SS,mmm`."""
+    total_ms = max(0, int(ms))
+    hours, rem = divmod(total_ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
+
+def _extract_plain_subtitle_cues(
+    ass_path: Path | None,
+    *,
+    pysubs2_module: Any = None,
+) -> list[tuple[int, int, str]]:
+    """Extract monotonic, deduplicated `(start_ms, end_ms, text)` cues from an `.ass` file."""
+    if ass_path is None or not ass_path.is_file():
+        return []
+
+    if pysubs2_module is not None:
+        pysubs2 = pysubs2_module
+    else:
+        try:
+            import pysubs2 as _pysubs2
+
+            pysubs2 = _pysubs2
+        except ImportError:
+            logger.warning("[Stage 5] pysubs2 unavailable; skipping plain subtitle cue extraction.")
+            return []
+
+    try:
+        sub_doc = pysubs2.load(str(ass_path), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("[Stage 5] Failed reading subtitles '%s': %s", ass_path, exc)
+        return []
+
+    raw_cues: list[tuple[int, int, str]] = []
+    for ev in sub_doc.events:
+        if getattr(ev, "is_comment", False):
+            continue
+        if int(getattr(ev, "layer", 0)) != 0:
+            continue
+        style_name = str(getattr(ev, "style", "") or "")
+        if "HookTitle" in style_name or "Counter" in style_name:
+            continue
+        plain = _strip_ass_text(str(getattr(ev, "text", "") or ""))
+        if not plain:
+            continue
+        s_ms = max(0, int(ev.start))
+        e_ms = max(s_ms + 10, int(ev.end))
+        raw_cues.append((s_ms, e_ms, plain))
+
+    if not raw_cues:
+        return []
+
+    raw_cues.sort(key=lambda item: (item[0], item[1]))
+    merged: list[tuple[int, int, str]] = []
+    for s_ms, e_ms, text in raw_cues:
+        if merged:
+            prev_s, prev_e, prev_text = merged[-1]
+            if text.lower() == prev_text.lower() and s_ms <= prev_e + 120:
+                merged[-1] = (prev_s, max(prev_e, e_ms), prev_text)
+                continue
+            if s_ms < prev_e:
+                if s_ms <= prev_s:
+                    s_ms = prev_s + 10
+                else:
+                    merged[-1] = (prev_s, s_ms, prev_text)
+            e_ms = max(s_ms + 10, e_ms)
+        merged.append((s_ms, e_ms, text))
+    return merged
+
+
+def build_timeline_srt(
+    manifest: JobManifest,
+    output_srt: Path,
+    *,
+    timeline_ass_path: Path | None = None,
+    fps: float = 30.0,
+    tracking: TrackingDocument | None = None,
+    default_facecam_ratio: float = 0.35,
+    jump_cut_crossfade_ms: int = 15,
+    pysubs2_module: Any = None,
+) -> Path | None:
+    """Convert `{job_id}_timeline.ass` (or per-clip `.ass` files) into a clean SubRip `.srt` sidecar."""
+    source_ass = timeline_ass_path
+    temp_ass: Path | None = None
+    if source_ass is None or not source_ass.is_file():
+        candidate_temp = output_srt.with_suffix(".ass")
+        built = build_timeline_subtitles(
+            manifest,
+            candidate_temp,
+            fps=fps,
+            tracking=tracking,
+            default_facecam_ratio=default_facecam_ratio,
+            jump_cut_crossfade_ms=jump_cut_crossfade_ms,
+            pysubs2_module=pysubs2_module,
+        )
+        if built is None:
+            return None
+        source_ass = built
+        temp_ass = built
+
+    cues = _extract_plain_subtitle_cues(source_ass, pysubs2_module=pysubs2_module)
+    if not cues:
+        return None
+
+    blocks: list[str] = []
+    for idx, (s_ms, e_ms, text) in enumerate(cues, start=1):
+        blocks.append(f"{idx}\n{_format_srt_timestamp(s_ms)} --> {_format_srt_timestamp(e_ms)}\n{text}")
+
+    output_srt.parent.mkdir(parents=True, exist_ok=True)
+    output_srt.write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
+    if temp_ass is not None and timeline_ass_path is not None and temp_ass != timeline_ass_path:
+        temp_ass.unlink(missing_ok=True)
+    return output_srt
+
+
+def _resolve_timeline_context(
+    manifest: JobManifest,
+    *,
+    tracking: TrackingDocument | None,
+    fps: float | None,
+    timeline_ass_path: Path | None,
+    default_facecam_ratio: float,
+    jump_cut_crossfade_ms: int,
+    use_absolute_paths: bool,
+    shotcut_ids: bool = False,
+) -> tuple[
+    float,
+    int,
+    int,
+    int,
+    int,
+    JobManifest,
+    Path | None,
+    list[TimelineSpan],
+    list[tuple[ClipSpec, float, float, int, int]],
+    int,
+    _NleProducerRegistry,
+]:
+    """Shared context builder keeping all 5 NLE timeline exporters frame-locked."""
+    resolved_fps = (
+        float(fps)
+        if (fps is not None and fps > 0.0)
+        else (float(tracking.fps) if (tracking is not None and tracking.fps > 0.0) else 30.0)
+    )
+    fps_num, fps_den = _fps_fraction(resolved_fps)
+    src_w = tracking.frame_width if tracking is not None else 1920
+    src_h = tracking.frame_height if tracking is not None else 1080
+    export_manifest, comp_ass = _compilation_as_export_manifest(manifest, tracking=tracking)
+    effective_ass = timeline_ass_path if timeline_ass_path is not None else comp_ass
+    spans = _timeline_spans(
+        export_manifest,
+        resolved_fps,
+        tracking=tracking,
+        default_facecam_ratio=default_facecam_ratio,
+        jump_cut_crossfade_ms=jump_cut_crossfade_ms,
+    )
+    clip_bounds = _clip_timeline_bounds(spans)
+    total_tl_frames = max(1, (spans[-1].tl_out_f + 1) if spans else 1)
+    registry = _build_nle_producers(
+        export_manifest,
+        spans=spans,
+        use_absolute_paths=use_absolute_paths,
+        shotcut_ids=shotcut_ids,
+    )
+    return (
+        resolved_fps,
+        fps_num,
+        fps_den,
+        src_w,
+        src_h,
+        export_manifest,
+        effective_ass,
+        spans,
+        clip_bounds,
+        total_tl_frames,
+        registry,
+    )
+
+
+def _attach_fcpxml_geometry(
+    parent: ET.Element,
+    crop: CropBox,
+    *,
+    src_w: int,
+    src_h: int,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    pos_x: float = 0.0,
+    pos_y: float = 0.0,
+) -> None:
+    """Attach FCPXML `<adjust-crop>` trim percentages and `<adjust-transform>` placement."""
+    norm = _compute_normalized_crop(crop, src_w, src_h)
+    adj_crop = ET.SubElement(parent, "adjust-crop", {"mode": "trim"})
+    ET.SubElement(
+        adj_crop,
+        "trim-rect",
+        {
+            "left": f"{norm['left']:.4f}",
+            "top": f"{norm['top']:.4f}",
+            "right": f"{norm['right']:.4f}",
+            "bottom": f"{norm['bottom']:.4f}",
+        },
+    )
+    ET.SubElement(
+        parent,
+        "adjust-transform",
+        {
+            "position": f"{pos_x:.2f} {pos_y:.2f}",
+            "scale": f"{scale_x:.4f} {scale_y:.4f}",
+        },
+    )
+
+
+def _parse_srt_cues(srt_path: Path | None) -> list[tuple[int, int, str]]:
+    """Parse a UTF-8 `.srt` sidecar back into `(start_ms, end_ms, text)` cues."""
+    if srt_path is None or not srt_path.is_file():
+        return []
+    text = srt_path.read_text(encoding="utf-8-sig")
+    tc_re = re.compile(
+        r"(\d{2}):(\d{2}):(\d{2}),(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2}),(\d{3})"
+    )
+
+    def _to_ms(h: str, m: str, s: str, ms: str) -> int:
+        return (((int(h) * 60) + int(m)) * 60 + int(s)) * 1000 + int(ms)
+
+    cues: list[tuple[int, int, str]] = []
+    for block in re.split(r"\r?\n\r?\n+", text.strip()):
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if len(lines) < 2:
+            continue
+        tc_idx = 1 if tc_re.match(lines[1]) else (0 if tc_re.match(lines[0]) else -1)
+        if tc_idx < 0:
+            continue
+        match = tc_re.match(lines[tc_idx])
+        assert match is not None
+        s_ms = _to_ms(*match.groups()[:4])
+        e_ms = _to_ms(*match.groups()[4:])
+        body = "\n".join(lines[tc_idx + 1 :]).strip()
+        if body and e_ms > s_ms:
+            cues.append((s_ms, e_ms, body))
+    return cues
+
+
+def _resolve_export_cues(
+    timeline_ass_path: Path | None,
+    timeline_srt_path: Path | None,
+) -> list[tuple[int, int, str]]:
+    if timeline_ass_path is not None and timeline_ass_path.is_file():
+        return _extract_plain_subtitle_cues(timeline_ass_path)
+    return _parse_srt_cues(timeline_srt_path)
+
+
+def build_fcpxml(
+    manifest: JobManifest,
+    *,
+    tracking: TrackingDocument | None = None,
+    fps: float | None = None,
+    width: int = 1080,
+    height: int = 1920,
+    timeline_ass_path: Path | None = None,
+    timeline_srt_path: Path | None = None,
+    use_absolute_paths: bool = True,
+    apply_tracking_geometry: bool = True,
+    apply_audio_filters: bool = True,
+    accompaniment_gain_db: float = -9.0,
+    default_facecam_ratio: float = 0.35,
+    jump_cut_crossfade_ms: int = 15,
+) -> str:
+    """Generate a DaVinci Resolve / Final Cut Pro FCPXML 1.10 project string."""
+    (
+        resolved_fps,
+        fps_num,
+        fps_den,
+        src_w,
+        src_h,
+        _export_manifest,
+        effective_ass,
+        spans,
+        _clip_bounds,
+        total_tl_frames,
+        registry,
+    ) = _resolve_timeline_context(
+        manifest,
+        tracking=tracking,
+        fps=fps,
+        timeline_ass_path=timeline_ass_path,
+        default_facecam_ratio=default_facecam_ratio,
+        jump_cut_crossfade_ms=jump_cut_crossfade_ms,
+        use_absolute_paths=use_absolute_paths,
+        shotcut_ids=False,
+    )
+    frame_dur_str = _frames_to_fcpxml_time(1, fps_num, fps_den)
+    total_dur_str = _frames_to_fcpxml_time(total_tl_frames, fps_num, fps_den)
+
+    root = ET.Element("fcpxml", {"version": "1.10"})
+    resources = ET.SubElement(root, "resources")
+    ET.SubElement(
+        resources,
+        "format",
+        {
+            "id": "r1",
+            "name": f"FFVideoFormat{width}x{height}p{resolved_fps:g}",
+            "frameDuration": frame_dur_str,
+            "width": str(width),
+            "height": str(height),
+            "colorSpace": "1-1-1 (Rec. 709)",
+        },
+    )
+
+    next_res_id = 2
+    resource_id_by_uri: dict[str, str] = {}
+    producer_uri_by_id: dict[str, str] = {}
+
+    def _register_asset(spec: _ProducerSpec, *, has_video: bool, has_audio: bool) -> str:
+        nonlocal next_res_id
+        uri = _file_uri(spec.resource, use_absolute_paths=use_absolute_paths)
+        producer_uri_by_id[spec.producer_id] = uri
+        if uri in resource_id_by_uri:
+            return resource_id_by_uri[uri]
+        rid = f"r{next_res_id}"
+        next_res_id += 1
+        resource_id_by_uri[uri] = rid
+        dur_f = max(1, seconds_to_frames(spec.max_end_sec, resolved_fps))
+        attrs: dict[str, str] = {
+            "id": rid,
+            "name": spec.caption,
+            "start": "0s",
+            "duration": _frames_to_fcpxml_time(dur_f, fps_num, fps_den),
+            "hasVideo": "1" if has_video else "0",
+            "hasAudio": "1" if has_audio else "0",
+        }
+        if has_video:
+            attrs["format"] = "r1"
+        if has_audio:
+            attrs["audioSources"] = "1"
+            attrs["audioChannels"] = "2"
+            attrs["audioRate"] = "48000"
+        asset = ET.SubElement(resources, "asset", attrs)
+        ET.SubElement(asset, "media-rep", {"kind": "original-media", "src": uri})
+        return rid
+
+    for spec in registry.video_producers:
+        _register_asset(spec, has_video=True, has_audio=True)
+    for spec in registry.facecam_producers:
+        _register_asset(spec, has_video=True, has_audio=False)
+    for spec in registry.vocals_producers:
+        _register_asset(spec, has_video=False, has_audio=True)
+    for spec in registry.accomp_producers:
+        _register_asset(spec, has_video=False, has_audio=True)
+
+    library = ET.SubElement(root, "library")
+    event = ET.SubElement(library, "event", {"name": "OmniClips Studio"})
+    project = ET.SubElement(event, "project", {"name": manifest.job_id})
+    sequence = ET.SubElement(
+        project,
+        "sequence",
+        {
+            "format": "r1",
+            "duration": total_dur_str,
+            "tcStart": "0s",
+            "tcFormat": "NDF",
+            "audioLayout": "stereo",
+            "audioRate": "48k",
+        },
+    )
+    spine = ET.SubElement(sequence, "spine")
+
+    meta_el = ET.SubElement(project, "metadata")
+    ET.SubElement(meta_el, "md", {"key": "com.omniclips.job_id", "value": manifest.job_id})
+    if effective_ass is not None:
+        ET.SubElement(
+            meta_el,
+            "md",
+            {
+                "key": "com.omniclips.subtitles.ass",
+                "value": _posix_resource(effective_ass, use_absolute_paths=use_absolute_paths),
+            },
+        )
+    if timeline_srt_path is not None:
+        ET.SubElement(
+            meta_el,
+            "md",
+            {
+                "key": "com.omniclips.subtitles.srt",
+                "value": _posix_resource(timeline_srt_path, use_absolute_paths=use_absolute_paths),
+            },
+        )
+
+    cues = _resolve_export_cues(effective_ass, timeline_srt_path)
+    caption_idx = 1
+
+    if not spans:
+        ET.SubElement(spine, "gap", {"name": "Empty", "offset": "0s", "duration": "1s"})
+    else:
+        for sp in spans:
+            refs = registry.by_clip_id[sp.clip.clip_id]
+            dur_f = max(1, (sp.src_out_f - sp.src_in_f) + 1)
+            tl_offset_str = _frames_to_fcpxml_time(sp.tl_in_f, fps_num, fps_den)
+            src_start_str = _frames_to_fcpxml_time(sp.src_in_f, fps_num, fps_den)
+            dur_str = _frames_to_fcpxml_time(dur_f, fps_num, fps_den)
+
+            vid_rid = resource_id_by_uri[producer_uri_by_id[refs.video_id]]
+            v1_el = ET.SubElement(
+                spine,
+                "asset-clip",
+                {
+                    "ref": vid_rid,
+                    "offset": tl_offset_str,
+                    "name": sp.clip.title,
+                    "start": src_start_str,
+                    "duration": dur_str,
+                    "format": "r1",
+                    "tcFormat": "NDF",
+                    "enabled": "1",
+                },
+            )
+
+            if apply_tracking_geometry:
+                if sp.crop_mode == "split_facecam_gameplay" and sp.split_layout is not None:
+                    bot_ratio = 1.0 - float(sp.split_layout.facecam_ratio)
+                    _attach_fcpxml_geometry(
+                        v1_el,
+                        sp.split_layout.gameplay_crop,
+                        src_w=src_w,
+                        src_h=src_h,
+                        scale_x=1.0,
+                        scale_y=bot_ratio,
+                        pos_x=0.0,
+                        pos_y=-round(float(sp.split_layout.facecam_ratio) * 50.0, 2),
+                    )
+                elif sp.crop_mode == "vertical_9_16" and sp.primary_crop is not None:
+                    _attach_fcpxml_geometry(v1_el, sp.primary_crop, src_w=src_w, src_h=src_h)
+                elif sp.crop_mode == "facecam_punchin":
+                    punch_crop = (
+                        sp.primary_crop
+                        or sp.facecam_only_crop
+                        or (sp.split_layout.facecam_crop if sp.split_layout is not None else None)
+                    )
+                    if punch_crop is not None:
+                        _attach_fcpxml_geometry(v1_el, punch_crop, src_w=src_w, src_h=src_h)
+
+            if sp.crop_mode == "split_facecam_gameplay" and refs.facecam_id is not None:
+                fc_rid = resource_id_by_uri[producer_uri_by_id[refs.facecam_id]]
+                fc_el = ET.SubElement(
+                    v1_el,
+                    "asset-clip",
+                    {
+                        "ref": fc_rid,
+                        "lane": "1",
+                        "offset": src_start_str,
+                        "name": f"{sp.clip.title} (Facecam)",
+                        "start": src_start_str,
+                        "duration": dur_str,
+                        "format": "r1",
+                        "tcFormat": "NDF",
+                        "enabled": "1",
+                    },
+                )
+                if apply_tracking_geometry and sp.split_layout is not None:
+                    fc_ratio = float(sp.split_layout.facecam_ratio)
+                    _attach_fcpxml_geometry(
+                        fc_el,
+                        sp.split_layout.facecam_crop,
+                        src_w=src_w,
+                        src_h=src_h,
+                        scale_x=1.0,
+                        scale_y=fc_ratio,
+                        pos_x=0.0,
+                        pos_y=round((1.0 - fc_ratio) * 50.0, 2),
+                    )
+
+            voc_rid = resource_id_by_uri[producer_uri_by_id[refs.vocals_id]]
+            voc_el = ET.SubElement(
+                v1_el,
+                "asset-clip",
+                {
+                    "ref": voc_rid,
+                    "lane": "-1",
+                    "offset": src_start_str,
+                    "name": f"A1 Vocals - {sp.clip.title}",
+                    "start": src_start_str,
+                    "duration": dur_str,
+                    "audioRole": "dialogue",
+                },
+            )
+            if (
+                apply_audio_filters
+                and sp.clip.audio_stats is not None
+                and sp.clip.audio_stats.applied_gain_db is not None
+            ):
+                ET.SubElement(
+                    voc_el,
+                    "adjust-volume",
+                    {"amount": f"{sp.clip.audio_stats.applied_gain_db:+.2f}dB"},
+                )
+
+            if refs.accomp_id is not None:
+                acc_rid = resource_id_by_uri[producer_uri_by_id[refs.accomp_id]]
+                acc_el = ET.SubElement(
+                    v1_el,
+                    "asset-clip",
+                    {
+                        "ref": acc_rid,
+                        "lane": "-2",
+                        "offset": src_start_str,
+                        "name": f"A2 Accompaniment - {sp.clip.title}",
+                        "start": src_start_str,
+                        "duration": dur_str,
+                        "audioRole": "effects",
+                    },
+                )
+                if apply_audio_filters:
+                    extra_gain = (
+                        sp.clip.audio_stats.applied_gain_db
+                        if (
+                            sp.clip.audio_stats is not None
+                            and sp.clip.audio_stats.applied_gain_db is not None
+                        )
+                        else 0.0
+                    )
+                    ET.SubElement(
+                        acc_el,
+                        "adjust-volume",
+                        {"amount": f"{accompaniment_gain_db + extra_gain:+.2f}dB"},
+                    )
+
+            if sp.is_clip_start:
+                ET.SubElement(
+                    v1_el,
+                    "marker",
+                    {
+                        "start": src_start_str,
+                        "duration": frame_dur_str,
+                        "value": sp.clip.title,
+                        "note": f"clip_id={sp.clip.clip_id} crop_mode={sp.crop_mode}",
+                    },
+                )
+
+            if cues:
+                span_tl_s_ms = int(round(sp.tl_start_s * 1000.0))
+                span_tl_e_ms = int(round(sp.tl_end_s * 1000.0))
+                span_end_f = sp.src_in_f + dur_f
+                last_cap_end_f = sp.src_in_f
+                for cue_s_ms, cue_e_ms, cue_text in cues:
+                    if cue_e_ms <= span_tl_s_ms or cue_s_ms >= span_tl_e_ms:
+                        continue
+                    ov_s_ms = max(span_tl_s_ms, cue_s_ms)
+                    ov_e_ms = min(span_tl_e_ms, cue_e_ms)
+                    rel_s_f = sp.src_in_f + max(0, seconds_to_frames(ov_s_ms / 1000.0, resolved_fps) - sp.tl_in_f)
+                    rel_e_f = sp.src_in_f + max(1, seconds_to_frames(ov_e_ms / 1000.0, resolved_fps) - sp.tl_in_f)
+                    rel_s_f = max(last_cap_end_f, min(rel_s_f, span_end_f - 1))
+                    rel_e_f = max(rel_s_f + 1, min(rel_e_f, span_end_f))
+                    if rel_s_f >= span_end_f:
+                        break
+                    style_id = f"ts_cap_{caption_idx}"
+                    cap_el = ET.SubElement(
+                        v1_el,
+                        "caption",
+                        {
+                            "lane": "2",
+                            "name": f"Caption {caption_idx}",
+                            "offset": _frames_to_fcpxml_time(rel_s_f, fps_num, fps_den),
+                            "start": "0s",
+                            "duration": _frames_to_fcpxml_time(rel_e_f - rel_s_f, fps_num, fps_den),
+                            "role": "iTT?captionFormat=ITT.en",
+                        },
+                    )
+                    text_el = ET.SubElement(cap_el, "text")
+                    ts_el = ET.SubElement(text_el, "text-style", {"ref": style_id})
+                    ts_el.text = cue_text
+                    ts_def = ET.SubElement(cap_el, "text-style-def", {"id": style_id})
+                    ET.SubElement(
+                        ts_def,
+                        "text-style",
+                        {
+                            "font": "Arial",
+                            "fontSize": "48",
+                            "fontColor": "1 1 1 1",
+                            "alignment": "center",
+                        },
+                    )
+                    last_cap_end_f = rel_e_f
+                    caption_idx += 1
+
+    ET.indent(root, space="  ")
+    return '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE fcpxml>\n' + ET.tostring(
+        root, encoding="unicode"
+    )
+
+
+def _otio_time(value_frames: int | float, rate: float) -> dict[str, Any]:
+    return {
+        "OTIO_SCHEMA": "RationalTime.1",
+        "rate": float(rate),
+        "value": float(value_frames),
+    }
+
+
+def _otio_range(start_frames: int | float, duration_frames: int | float, rate: float) -> dict[str, Any]:
+    return {
+        "OTIO_SCHEMA": "TimeRange.1",
+        "duration": _otio_time(duration_frames, rate),
+        "start_time": _otio_time(start_frames, rate),
+    }
+
+
+def _otio_marker(
+    name: str,
+    start_frames: int,
+    rate: float,
+    *,
+    color: str = "CYAN",
+    comment: str = "",
+) -> dict[str, Any]:
+    return {
+        "OTIO_SCHEMA": "Marker.2",
+        "color": color,
+        "comment": comment,
+        "marked_range": _otio_range(start_frames, 1, rate),
+        "metadata": {},
+        "name": name,
+    }
+
+
+def _otio_effect(effect_name: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "OTIO_SCHEMA": "Effect.1",
+        "effect_name": effect_name,
+        "metadata": metadata,
+        "name": effect_name,
+    }
+
+
+def build_otio_json(
+    manifest: JobManifest,
+    *,
+    tracking: TrackingDocument | None = None,
+    fps: float | None = None,
+    width: int = 1080,
+    height: int = 1920,
+    timeline_ass_path: Path | None = None,
+    timeline_srt_path: Path | None = None,
+    use_absolute_paths: bool = True,
+    apply_tracking_geometry: bool = True,
+    apply_audio_filters: bool = True,
+    accompaniment_gain_db: float = -9.0,
+    default_facecam_ratio: float = 0.35,
+    jump_cut_crossfade_ms: int = 15,
+) -> str:
+    """Generate a valid OpenTimelineIO `Timeline.1` JSON document with frame-locked tracks."""
+    (
+        resolved_fps,
+        _fps_num,
+        _fps_den,
+        src_w,
+        src_h,
+        _export_manifest,
+        effective_ass,
+        spans,
+        clip_bounds,
+        total_tl_frames,
+        registry,
+    ) = _resolve_timeline_context(
+        manifest,
+        tracking=tracking,
+        fps=fps,
+        timeline_ass_path=timeline_ass_path,
+        default_facecam_ratio=default_facecam_ratio,
+        jump_cut_crossfade_ms=jump_cut_crossfade_ms,
+        use_absolute_paths=use_absolute_paths,
+        shotcut_ids=False,
+    )
+
+    spec_by_id: dict[str, _ProducerSpec] = {
+        spec.producer_id: spec
+        for spec in (
+            *registry.video_producers,
+            *registry.facecam_producers,
+            *registry.vocals_producers,
+            *registry.accomp_producers,
+        )
+    }
+
+    def _make_ref(producer_id: str) -> dict[str, Any]:
+        spec = spec_by_id[producer_id]
+        avail_f = max(1, seconds_to_frames(spec.max_end_sec, resolved_fps))
+        return {
+            "OTIO_SCHEMA": "ExternalReference.1",
+            "available_range": _otio_range(0, avail_f, resolved_fps),
+            "metadata": {},
+            "name": spec.caption,
+            "target_url": _file_uri(spec.resource, use_absolute_paths=use_absolute_paths),
+        }
+
+    def _make_gap(dur_f: int, name: str = "Gap") -> dict[str, Any]:
+        return {
+            "OTIO_SCHEMA": "Gap.1",
+            "effects": [],
+            "markers": [],
+            "metadata": {},
+            "name": name,
+            "source_range": _otio_range(0, max(1, dur_f), resolved_fps),
+        }
+
+    v1_items: list[dict[str, Any]] = []
+    v2_items: list[dict[str, Any]] = []
+    a1_items: list[dict[str, Any]] = []
+    a2_items: list[dict[str, Any]] = []
+
+    for sp in spans:
+        refs = registry.by_clip_id[sp.clip.clip_id]
+        dur_f = max(1, (sp.src_out_f - sp.src_in_f) + 1)
+        src_range = _otio_range(sp.src_in_f, dur_f, resolved_fps)
+
+        v1_effects: list[dict[str, Any]] = []
+        if apply_tracking_geometry:
+            if sp.crop_mode == "split_facecam_gameplay" and sp.split_layout is not None:
+                top_h = int(round(height * sp.split_layout.facecam_ratio))
+                top_h -= top_h % 2
+                bot_h = height - top_h
+                v1_effects.append(
+                    _otio_effect(
+                        "Crop",
+                        {
+                            "pixel_crop": sp.split_layout.gameplay_crop.model_dump(),
+                            "normalized": _compute_normalized_crop(
+                                sp.split_layout.gameplay_crop, src_w, src_h
+                            ),
+                        },
+                    )
+                )
+                v1_effects.append(
+                    _otio_effect(
+                        "Transform",
+                        {"rect": {"x": 0, "y": top_h, "width": width, "height": bot_h}},
+                    )
+                )
+            elif sp.crop_mode == "vertical_9_16" and sp.primary_crop is not None:
+                v1_effects.append(
+                    _otio_effect(
+                        "Crop",
+                        {
+                            "pixel_crop": sp.primary_crop.model_dump(),
+                            "normalized": _compute_normalized_crop(sp.primary_crop, src_w, src_h),
+                        },
+                    )
+                )
+            elif sp.crop_mode == "facecam_punchin":
+                punch_crop = (
+                    sp.primary_crop
+                    or sp.facecam_only_crop
+                    or (sp.split_layout.facecam_crop if sp.split_layout is not None else None)
+                )
+                if punch_crop is not None:
+                    v1_effects.append(
+                        _otio_effect(
+                            "Crop",
+                            {
+                                "pixel_crop": punch_crop.model_dump(),
+                                "normalized": _compute_normalized_crop(punch_crop, src_w, src_h),
+                            },
+                        )
+                    )
+
+        v1_markers = (
+            [
+                _otio_marker(
+                    sp.clip.title,
+                    sp.src_in_f,
+                    resolved_fps,
+                    comment=f"clip_id={sp.clip.clip_id} crop_mode={sp.crop_mode}",
+                )
+            ]
+            if sp.is_clip_start
+            else []
+        )
+        v1_items.append(
+            {
+                "OTIO_SCHEMA": "Clip.1",
+                "effects": v1_effects,
+                "markers": v1_markers,
+                "media_reference": _make_ref(refs.video_id),
+                "metadata": {
+                    "omniclips": {"clip_id": sp.clip.clip_id, "crop_mode": sp.crop_mode}
+                },
+                "name": sp.clip.title,
+                "source_range": src_range,
+            }
+        )
+
+        if registry.has_facecam_track:
+            if sp.crop_mode == "split_facecam_gameplay" and refs.facecam_id is not None:
+                v2_effects: list[dict[str, Any]] = []
+                if apply_tracking_geometry and sp.split_layout is not None:
+                    top_h = int(round(height * sp.split_layout.facecam_ratio))
+                    top_h -= top_h % 2
+                    v2_effects.append(
+                        _otio_effect(
+                            "Crop",
+                            {
+                                "pixel_crop": sp.split_layout.facecam_crop.model_dump(),
+                                "normalized": _compute_normalized_crop(
+                                    sp.split_layout.facecam_crop, src_w, src_h
+                                ),
+                            },
+                        )
+                    )
+                    v2_effects.append(
+                        _otio_effect(
+                            "Transform",
+                            {"rect": {"x": 0, "y": 0, "width": width, "height": top_h}},
+                        )
+                    )
+                v2_items.append(
+                    {
+                        "OTIO_SCHEMA": "Clip.1",
+                        "effects": v2_effects,
+                        "markers": [],
+                        "media_reference": _make_ref(refs.facecam_id),
+                        "metadata": {"omniclips": {"clip_id": sp.clip.clip_id}},
+                        "name": f"{sp.clip.title} (Facecam)",
+                        "source_range": src_range,
+                    }
+                )
+            else:
+                v2_items.append(_make_gap(dur_f, name="No Facecam"))
+
+        a1_effects: list[dict[str, Any]] = []
+        if (
+            apply_audio_filters
+            and sp.clip.audio_stats is not None
+            and sp.clip.audio_stats.applied_gain_db is not None
+        ):
+            a1_effects.append(
+                _otio_effect("Volume", {"gain_db": round(float(sp.clip.audio_stats.applied_gain_db), 2)})
+            )
+        a1_items.append(
+            {
+                "OTIO_SCHEMA": "Clip.1",
+                "effects": a1_effects,
+                "markers": [],
+                "media_reference": _make_ref(refs.vocals_id),
+                "metadata": {"omniclips": {"clip_id": sp.clip.clip_id, "stem": "vocals"}},
+                "name": f"{sp.clip.title} (Vocals)",
+                "source_range": src_range,
+            }
+        )
+
+        if registry.has_accompaniment:
+            if refs.accomp_id is None:
+                a2_items.append(_make_gap(dur_f, name="No Accompaniment"))
+            else:
+                a2_effects: list[dict[str, Any]] = []
+                if apply_audio_filters:
+                    extra_gain = (
+                        sp.clip.audio_stats.applied_gain_db
+                        if (
+                            sp.clip.audio_stats is not None
+                            and sp.clip.audio_stats.applied_gain_db is not None
+                        )
+                        else 0.0
+                    )
+                    a2_effects.append(
+                        _otio_effect(
+                            "Volume",
+                            {"gain_db": round(float(accompaniment_gain_db + extra_gain), 2)},
+                        )
+                    )
+                a2_items.append(
+                    {
+                        "OTIO_SCHEMA": "Clip.1",
+                        "effects": a2_effects,
+                        "markers": [],
+                        "media_reference": _make_ref(refs.accomp_id),
+                        "metadata": {
+                            "omniclips": {"clip_id": sp.clip.clip_id, "stem": "accompaniment"}
+                        },
+                        "name": f"{sp.clip.title} (Accompaniment)",
+                        "source_range": src_range,
+                    }
+                )
+
+    tracks: list[dict[str, Any]] = [
+        {
+            "OTIO_SCHEMA": "Track.1",
+            "children": v1_items,
+            "effects": [],
+            "kind": "Video",
+            "markers": [],
+            "metadata": {},
+            "name": "V1 Gameplay",
+            "source_range": None,
+        }
+    ]
+    if registry.has_facecam_track:
+        tracks.append(
+            {
+                "OTIO_SCHEMA": "Track.1",
+                "children": v2_items,
+                "effects": [],
+                "kind": "Video",
+                "markers": [],
+                "metadata": {},
+                "name": "V2 Facecam",
+                "source_range": None,
+            }
+        )
+    tracks.append(
+        {
+            "OTIO_SCHEMA": "Track.1",
+            "children": a1_items,
+            "effects": [],
+            "kind": "Audio",
+            "markers": [],
+            "metadata": {},
+            "name": "A1 Vocals",
+            "source_range": None,
+        }
+    )
+    if registry.has_accompaniment:
+        tracks.append(
+            {
+                "OTIO_SCHEMA": "Track.1",
+                "children": a2_items,
+                "effects": [],
+                "kind": "Audio",
+                "markers": [],
+                "metadata": {},
+                "name": "A2 Accompaniment",
+                "source_range": None,
+            }
+        )
+
+    cues = _resolve_export_cues(effective_ass, timeline_srt_path)
+    stack_markers = [
+        _otio_marker(
+            clip.title,
+            tl_in_f,
+            resolved_fps,
+            comment=f"clip_id={clip.clip_id} crop_mode={clip.crop_mode}",
+        )
+        for (clip, _, _, tl_in_f, _) in clip_bounds
+    ]
+    doc = {
+        "OTIO_SCHEMA": "Timeline.1",
+        "global_start_time": _otio_time(0, resolved_fps),
+        "metadata": {
+            "omniclips": {
+                "job_id": manifest.job_id,
+                "width": width,
+                "height": height,
+                "fps": resolved_fps,
+                "total_frames": total_tl_frames,
+                "timeline_ass": (
+                    _posix_resource(effective_ass, use_absolute_paths=use_absolute_paths)
+                    if effective_ass is not None
+                    else None
+                ),
+                "timeline_srt": (
+                    _posix_resource(timeline_srt_path, use_absolute_paths=use_absolute_paths)
+                    if timeline_srt_path is not None
+                    else None
+                ),
+                "subtitle_cues": [
+                    {"start_ms": s_ms, "end_ms": e_ms, "text": txt}
+                    for s_ms, e_ms, txt in cues
+                ],
+            }
+        },
+        "name": f"OmniClips Studio - {manifest.job_id}",
+        "tracks": {
+            "OTIO_SCHEMA": "Stack.1",
+            "children": tracks,
+            "effects": [],
+            "markers": stack_markers,
+            "metadata": {},
+            "name": "tracks",
+            "source_range": None,
+        },
+    }
+    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+
+
+def _add_premiere_rate(parent: ET.Element, timebase: int, ntsc: bool) -> ET.Element:
+    rate = ET.SubElement(parent, "rate")
+    ET.SubElement(rate, "timebase").text = str(timebase)
+    ET.SubElement(rate, "ntsc").text = "TRUE" if ntsc else "FALSE"
+    return rate
+
+
+def _add_premiere_crop_filter(parent: ET.Element, crop: CropBox, src_w: int, src_h: int) -> None:
+    norm = _compute_normalized_crop(crop, src_w, src_h)
+    flt = ET.SubElement(parent, "filter")
+    eff = ET.SubElement(flt, "effect")
+    ET.SubElement(eff, "name").text = "Crop"
+    ET.SubElement(eff, "effectid").text = "crop"
+    ET.SubElement(eff, "effecttype").text = "motion"
+    ET.SubElement(eff, "mediatype").text = "video"
+    for key in ("left", "top", "right", "bottom"):
+        param = ET.SubElement(eff, "parameter")
+        ET.SubElement(param, "parameterid").text = key
+        ET.SubElement(param, "name").text = key.capitalize()
+        ET.SubElement(param, "value").text = f"{norm[key]:.2f}"
+
+
+def _add_premiere_motion_filter(
+    parent: ET.Element,
+    *,
+    scale_pct: float = 100.0,
+    center_x: float = 0.0,
+    center_y: float = 0.0,
+) -> None:
+    flt = ET.SubElement(parent, "filter")
+    eff = ET.SubElement(flt, "effect")
+    ET.SubElement(eff, "name").text = "Basic Motion"
+    ET.SubElement(eff, "effectid").text = "basic"
+    ET.SubElement(eff, "effecttype").text = "motion"
+    ET.SubElement(eff, "mediatype").text = "video"
+    p_scale = ET.SubElement(eff, "parameter")
+    ET.SubElement(p_scale, "parameterid").text = "scale"
+    ET.SubElement(p_scale, "name").text = "Scale"
+    ET.SubElement(p_scale, "value").text = f"{scale_pct:.2f}"
+    p_center = ET.SubElement(eff, "parameter")
+    ET.SubElement(p_center, "parameterid").text = "center"
+    ET.SubElement(p_center, "name").text = "Center"
+    val = ET.SubElement(p_center, "value")
+    ET.SubElement(val, "horiz").text = f"{center_x:.4f}"
+    ET.SubElement(val, "vert").text = f"{center_y:.4f}"
+
+
+def _add_premiere_volume_filter(parent: ET.Element, gain_db: float) -> None:
+    linear_level = 10.0 ** (float(gain_db) / 20.0)
+    flt = ET.SubElement(parent, "filter")
+    eff = ET.SubElement(flt, "effect")
+    ET.SubElement(eff, "name").text = "Audio Levels"
+    ET.SubElement(eff, "effectid").text = "audiolevels"
+    ET.SubElement(eff, "effecttype").text = "audiolevels"
+    ET.SubElement(eff, "mediatype").text = "audio"
+    param = ET.SubElement(eff, "parameter")
+    ET.SubElement(param, "parameterid").text = "level"
+    ET.SubElement(param, "name").text = "Level"
+    ET.SubElement(param, "value").text = f"{linear_level:.6f}"
+
+
+def build_premiere_xml(
+    manifest: JobManifest,
+    *,
+    tracking: TrackingDocument | None = None,
+    fps: float | None = None,
+    width: int = 1080,
+    height: int = 1920,
+    timeline_ass_path: Path | None = None,
+    timeline_srt_path: Path | None = None,
+    use_absolute_paths: bool = True,
+    apply_tracking_geometry: bool = True,
+    apply_audio_filters: bool = True,
+    accompaniment_gain_db: float = -9.0,
+    default_facecam_ratio: float = 0.35,
+    jump_cut_crossfade_ms: int = 15,
+) -> str:
+    """Generate an Adobe Premiere Pro / FCP7 `xmeml` v4 XML project with deduplicated `<file>` refs."""
+    (
+        resolved_fps,
+        _fps_num,
+        _fps_den,
+        src_w,
+        src_h,
+        _export_manifest,
+        _effective_ass,
+        spans,
+        clip_bounds,
+        total_tl_frames,
+        registry,
+    ) = _resolve_timeline_context(
+        manifest,
+        tracking=tracking,
+        fps=fps,
+        timeline_ass_path=timeline_ass_path,
+        default_facecam_ratio=default_facecam_ratio,
+        jump_cut_crossfade_ms=jump_cut_crossfade_ms,
+        use_absolute_paths=use_absolute_paths,
+        shotcut_ids=False,
+    )
+    timebase = max(1, int(round(resolved_fps)))
+    ntsc = abs(resolved_fps - (timebase * 1000.0 / 1001.0)) < 0.01
+
+    spec_by_id: dict[str, _ProducerSpec] = {
+        spec.producer_id: spec
+        for spec in (
+            *registry.video_producers,
+            *registry.facecam_producers,
+            *registry.vocals_producers,
+            *registry.accomp_producers,
+        )
+    }
+    file_id_by_uri: dict[str, str] = {}
+    defined_file_ids: set[str] = set()
+    next_file_num = 1
+
+    def _attach_file_ref(
+        clipitem: ET.Element,
+        producer_id: str,
+        *,
+        has_video: bool,
+        has_audio: bool,
+    ) -> None:
+        nonlocal next_file_num
+        spec = spec_by_id[producer_id]
+        uri = _file_uri(spec.resource, use_absolute_paths=use_absolute_paths)
+        if uri not in file_id_by_uri:
+            file_id_by_uri[uri] = f"file-{next_file_num}"
+            next_file_num += 1
+        fid = file_id_by_uri[uri]
+        if fid in defined_file_ids:
+            ET.SubElement(clipitem, "file", {"id": fid})
+            return
+        defined_file_ids.add(fid)
+        file_el = ET.SubElement(clipitem, "file", {"id": fid})
+        ET.SubElement(file_el, "name").text = Path(spec.resource).name or spec.caption
+        ET.SubElement(file_el, "pathurl").text = uri
+        _add_premiere_rate(file_el, timebase, ntsc)
+        ET.SubElement(file_el, "duration").text = str(
+            max(1, seconds_to_frames(spec.max_end_sec, resolved_fps))
+        )
+        f_media = ET.SubElement(file_el, "media")
+        if has_video:
+            fv = ET.SubElement(f_media, "video")
+            fvs = ET.SubElement(fv, "samplecharacteristics")
+            _add_premiere_rate(fvs, timebase, ntsc)
+            ET.SubElement(fvs, "width").text = str(src_w)
+            ET.SubElement(fvs, "height").text = str(src_h)
+        if has_audio:
+            fa = ET.SubElement(f_media, "audio")
+            fas = ET.SubElement(fa, "samplecharacteristics")
+            ET.SubElement(fas, "depth").text = "16"
+            ET.SubElement(fas, "samplerate").text = "48000"
+            ET.SubElement(fa, "channelcount").text = "2"
+
+    root = ET.Element("xmeml", {"version": "4"})
+    seq = ET.SubElement(root, "sequence", {"id": f"seq_{manifest.job_id}"})
+    ET.SubElement(seq, "name").text = f"OmniClips Studio - {manifest.job_id}"
+    ET.SubElement(seq, "duration").text = str(total_tl_frames)
+    _add_premiere_rate(seq, timebase, ntsc)
+
+    tc = ET.SubElement(seq, "timecode")
+    _add_premiere_rate(tc, timebase, ntsc)
+    ET.SubElement(tc, "string").text = "00:00:00:00"
+    ET.SubElement(tc, "frame").text = "0"
+    ET.SubElement(tc, "displayformat").text = "NDF"
+
+    media = ET.SubElement(seq, "media")
+    video = ET.SubElement(media, "video")
+    v_format = ET.SubElement(video, "format")
+    v_sc = ET.SubElement(v_format, "samplecharacteristics")
+    _add_premiere_rate(v_sc, timebase, ntsc)
+    ET.SubElement(v_sc, "width").text = str(width)
+    ET.SubElement(v_sc, "height").text = str(height)
+    ET.SubElement(v_sc, "anamorphic").text = "FALSE"
+    ET.SubElement(v_sc, "pixelaspectratio").text = "square"
+    ET.SubElement(v_sc, "fielddominance").text = "none"
+
+    v1_track = ET.SubElement(video, "track")
+    for idx, sp in enumerate(spans, start=1):
+        refs = registry.by_clip_id[sp.clip.clip_id]
+        ci = ET.SubElement(v1_track, "clipitem", {"id": f"clipitem-v1-{idx}"})
+        ET.SubElement(ci, "name").text = sp.clip.title
+        ET.SubElement(ci, "duration").text = str(max(1, (sp.src_out_f - sp.src_in_f) + 1))
+        _add_premiere_rate(ci, timebase, ntsc)
+        ET.SubElement(ci, "start").text = str(sp.tl_in_f)
+        ET.SubElement(ci, "end").text = str(sp.tl_out_f + 1)
+        ET.SubElement(ci, "in").text = str(sp.src_in_f)
+        ET.SubElement(ci, "out").text = str(sp.src_out_f + 1)
+        _attach_file_ref(ci, refs.video_id, has_video=True, has_audio=True)
+        if apply_tracking_geometry:
+            if sp.crop_mode == "split_facecam_gameplay" and sp.split_layout is not None:
+                bot_ratio = 1.0 - float(sp.split_layout.facecam_ratio)
+                _add_premiere_crop_filter(ci, sp.split_layout.gameplay_crop, src_w, src_h)
+                _add_premiere_motion_filter(
+                    ci,
+                    scale_pct=bot_ratio * 100.0,
+                    center_y=round(float(sp.split_layout.facecam_ratio) * 0.5, 4),
+                )
+            elif sp.crop_mode == "vertical_9_16" and sp.primary_crop is not None:
+                _add_premiere_crop_filter(ci, sp.primary_crop, src_w, src_h)
+            elif sp.crop_mode == "facecam_punchin":
+                punch_crop = (
+                    sp.primary_crop
+                    or sp.facecam_only_crop
+                    or (sp.split_layout.facecam_crop if sp.split_layout is not None else None)
+                )
+                if punch_crop is not None:
+                    _add_premiere_crop_filter(ci, punch_crop, src_w, src_h)
+
+    if registry.has_facecam_track:
+        v2_track = ET.SubElement(video, "track")
+        for idx, sp in enumerate(spans, start=1):
+            if sp.crop_mode != "split_facecam_gameplay":
+                continue
+            refs = registry.by_clip_id[sp.clip.clip_id]
+            if refs.facecam_id is None:
+                continue
+            ci = ET.SubElement(v2_track, "clipitem", {"id": f"clipitem-v2-{idx}"})
+            ET.SubElement(ci, "name").text = f"{sp.clip.title} (Facecam)"
+            ET.SubElement(ci, "duration").text = str(max(1, (sp.src_out_f - sp.src_in_f) + 1))
+            _add_premiere_rate(ci, timebase, ntsc)
+            ET.SubElement(ci, "start").text = str(sp.tl_in_f)
+            ET.SubElement(ci, "end").text = str(sp.tl_out_f + 1)
+            ET.SubElement(ci, "in").text = str(sp.src_in_f)
+            ET.SubElement(ci, "out").text = str(sp.src_out_f + 1)
+            _attach_file_ref(ci, refs.facecam_id, has_video=True, has_audio=False)
+            if apply_tracking_geometry and sp.split_layout is not None:
+                fc_ratio = float(sp.split_layout.facecam_ratio)
+                _add_premiere_crop_filter(ci, sp.split_layout.facecam_crop, src_w, src_h)
+                _add_premiere_motion_filter(
+                    ci,
+                    scale_pct=fc_ratio * 100.0,
+                    center_y=-round((1.0 - fc_ratio) * 0.5, 4),
+                )
+
+    audio = ET.SubElement(media, "audio")
+    a_format = ET.SubElement(audio, "format")
+    a_sc = ET.SubElement(a_format, "samplecharacteristics")
+    ET.SubElement(a_sc, "depth").text = "16"
+    ET.SubElement(a_sc, "samplerate").text = "48000"
+
+    a1_track = ET.SubElement(audio, "track")
+    for idx, sp in enumerate(spans, start=1):
+        refs = registry.by_clip_id[sp.clip.clip_id]
+        ci = ET.SubElement(a1_track, "clipitem", {"id": f"clipitem-a1-{idx}"})
+        ET.SubElement(ci, "name").text = f"{sp.clip.title} (Vocals)"
+        ET.SubElement(ci, "duration").text = str(max(1, (sp.src_out_f - sp.src_in_f) + 1))
+        _add_premiere_rate(ci, timebase, ntsc)
+        ET.SubElement(ci, "start").text = str(sp.tl_in_f)
+        ET.SubElement(ci, "end").text = str(sp.tl_out_f + 1)
+        ET.SubElement(ci, "in").text = str(sp.src_in_f)
+        ET.SubElement(ci, "out").text = str(sp.src_out_f + 1)
+        _attach_file_ref(ci, refs.vocals_id, has_video=False, has_audio=True)
+        if (
+            apply_audio_filters
+            and sp.clip.audio_stats is not None
+            and sp.clip.audio_stats.applied_gain_db is not None
+        ):
+            _add_premiere_volume_filter(ci, sp.clip.audio_stats.applied_gain_db)
+
+    if registry.has_accompaniment:
+        a2_track = ET.SubElement(audio, "track")
+        for idx, sp in enumerate(spans, start=1):
+            refs = registry.by_clip_id[sp.clip.clip_id]
+            if refs.accomp_id is None:
+                continue
+            ci = ET.SubElement(a2_track, "clipitem", {"id": f"clipitem-a2-{idx}"})
+            ET.SubElement(ci, "name").text = f"{sp.clip.title} (Accompaniment)"
+            ET.SubElement(ci, "duration").text = str(max(1, (sp.src_out_f - sp.src_in_f) + 1))
+            _add_premiere_rate(ci, timebase, ntsc)
+            ET.SubElement(ci, "start").text = str(sp.tl_in_f)
+            ET.SubElement(ci, "end").text = str(sp.tl_out_f + 1)
+            ET.SubElement(ci, "in").text = str(sp.src_in_f)
+            ET.SubElement(ci, "out").text = str(sp.src_out_f + 1)
+            _attach_file_ref(ci, refs.accomp_id, has_video=False, has_audio=True)
+            if apply_audio_filters:
+                extra_gain = (
+                    sp.clip.audio_stats.applied_gain_db
+                    if (
+                        sp.clip.audio_stats is not None
+                        and sp.clip.audio_stats.applied_gain_db is not None
+                    )
+                    else 0.0
+                )
+                _add_premiere_volume_filter(ci, accompaniment_gain_db + extra_gain)
+
+    for clip, _, _, tl_in_f, tl_out_f in clip_bounds:
+        marker = ET.SubElement(seq, "marker")
+        ET.SubElement(marker, "name").text = clip.title
+        ET.SubElement(marker, "comment").text = f"clip_id={clip.clip_id} crop_mode={clip.crop_mode}"
+        ET.SubElement(marker, "in").text = str(tl_in_f)
+        ET.SubElement(marker, "out").text = str(tl_out_f + 1)
+
+    if timeline_srt_path is not None:
+        ET.SubElement(seq, "comments").text = (
+            f"Subtitles SRT: {_posix_resource(timeline_srt_path, use_absolute_paths=use_absolute_paths)}"
+        )
+
+    ET.indent(root, space="  ")
+    return '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(
+        root, encoding="unicode"
+    )
+
+
 class ProjectExporter:
-    """Exports valid Kdenlive (`.kdenlive`) and Shotcut (`.mlt`) MLT XML projects."""
+    """Exports Kdenlive, Shotcut, DaVinci Resolve (FCPXML), OpenTimelineIO, and Premiere XML projects."""
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
@@ -1306,6 +2647,29 @@ class ProjectExporter:
         return build_timeline_subtitles(
             manifest,
             timeline_ass,
+            fps=fps,
+            tracking=tracking,
+            default_facecam_ratio=self.config.vision.calibration.facecam_ratio,
+            jump_cut_crossfade_ms=self.config.assembly.audio.jump_cut_crossfade_ms,
+        )
+
+    def _prepare_timeline_srt(
+        self,
+        manifest: JobManifest,
+        *,
+        target_dir: Path,
+        fps: float,
+        tracking: TrackingDocument | None = None,
+        timeline_ass_path: Path | None = None,
+    ) -> Path | None:
+        nle_cfg = self.config.assembly.nle_export
+        if not nle_cfg.emit_timeline_srt:
+            return None
+        timeline_srt = target_dir / f"{manifest.job_id}_timeline.srt"
+        return build_timeline_srt(
+            manifest,
+            timeline_srt,
+            timeline_ass_path=timeline_ass_path,
             fps=fps,
             tracking=tracking,
             default_facecam_ratio=self.config.vision.calibration.facecam_ratio,
@@ -1390,6 +2754,150 @@ class ProjectExporter:
         logger.info("[Stage 5] Exported Shotcut project -> '%s'", target)
         return target
 
+    def export_fcpxml(
+        self,
+        manifest: JobManifest,
+        *,
+        output_path: Path | None = None,
+        tracking: TrackingDocument | None = None,
+        fps: float | None = None,
+        timeline_ass_path: Path | None = None,
+        timeline_srt_path: Path | None = None,
+    ) -> Path:
+        """Write a DaVinci Resolve / FCP `.fcpxml` (v1.10) file and register it in `manifest.exports`."""
+        target = output_path or (
+            self.config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}.fcpxml"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        resolved_fps = fps or (tracking.fps if tracking else 30.0)
+        tl_ass = timeline_ass_path or self._prepare_timeline_subtitles(
+            manifest,
+            target_dir=target.parent,
+            fps=resolved_fps,
+            tracking=tracking,
+        )
+        tl_srt = timeline_srt_path or self._prepare_timeline_srt(
+            manifest,
+            target_dir=target.parent,
+            fps=resolved_fps,
+            tracking=tracking,
+            timeline_ass_path=tl_ass,
+        )
+        nle_cfg = self.config.assembly.nle_export
+        xml_text = build_fcpxml(
+            manifest,
+            tracking=tracking,
+            fps=resolved_fps,
+            timeline_ass_path=tl_ass,
+            timeline_srt_path=tl_srt,
+            use_absolute_paths=nle_cfg.use_absolute_paths,
+            apply_tracking_geometry=nle_cfg.apply_tracking_geometry,
+            apply_audio_filters=nle_cfg.apply_audio_filters,
+            accompaniment_gain_db=self.config.assembly.audio.accompaniment_gain_db,
+            default_facecam_ratio=self.config.vision.calibration.facecam_ratio,
+            jump_cut_crossfade_ms=self.config.assembly.audio.jump_cut_crossfade_ms,
+        )
+        target.write_text(xml_text, encoding="utf-8")
+        manifest.exports["fcpxml"] = target
+        logger.info("[Stage 5] Exported FCPXML project -> '%s'", target)
+        return target
+
+    def export_otio(
+        self,
+        manifest: JobManifest,
+        *,
+        output_path: Path | None = None,
+        tracking: TrackingDocument | None = None,
+        fps: float | None = None,
+        timeline_ass_path: Path | None = None,
+        timeline_srt_path: Path | None = None,
+    ) -> Path:
+        """Write an OpenTimelineIO `.otio` JSON timeline and register it in `manifest.exports`."""
+        target = output_path or (
+            self.config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}.otio"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        resolved_fps = fps or (tracking.fps if tracking else 30.0)
+        tl_ass = timeline_ass_path or self._prepare_timeline_subtitles(
+            manifest,
+            target_dir=target.parent,
+            fps=resolved_fps,
+            tracking=tracking,
+        )
+        tl_srt = timeline_srt_path or self._prepare_timeline_srt(
+            manifest,
+            target_dir=target.parent,
+            fps=resolved_fps,
+            tracking=tracking,
+            timeline_ass_path=tl_ass,
+        )
+        nle_cfg = self.config.assembly.nle_export
+        otio_text = build_otio_json(
+            manifest,
+            tracking=tracking,
+            fps=resolved_fps,
+            timeline_ass_path=tl_ass,
+            timeline_srt_path=tl_srt,
+            use_absolute_paths=nle_cfg.use_absolute_paths,
+            apply_tracking_geometry=nle_cfg.apply_tracking_geometry,
+            apply_audio_filters=nle_cfg.apply_audio_filters,
+            accompaniment_gain_db=self.config.assembly.audio.accompaniment_gain_db,
+            default_facecam_ratio=self.config.vision.calibration.facecam_ratio,
+            jump_cut_crossfade_ms=self.config.assembly.audio.jump_cut_crossfade_ms,
+        )
+        target.write_text(otio_text, encoding="utf-8")
+        manifest.exports["otio"] = target
+        logger.info("[Stage 5] Exported OpenTimelineIO project -> '%s'", target)
+        return target
+
+    def export_premiere_xml(
+        self,
+        manifest: JobManifest,
+        *,
+        output_path: Path | None = None,
+        tracking: TrackingDocument | None = None,
+        fps: float | None = None,
+        timeline_ass_path: Path | None = None,
+        timeline_srt_path: Path | None = None,
+    ) -> Path:
+        """Write a Premiere Pro / FCP7 `xmeml` v4 `.xml` file and register it in `manifest.exports`."""
+        target = output_path or (
+            self.config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}_premiere.xml"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        resolved_fps = fps or (tracking.fps if tracking else 30.0)
+        tl_ass = timeline_ass_path or self._prepare_timeline_subtitles(
+            manifest,
+            target_dir=target.parent,
+            fps=resolved_fps,
+            tracking=tracking,
+        )
+        tl_srt = timeline_srt_path or self._prepare_timeline_srt(
+            manifest,
+            target_dir=target.parent,
+            fps=resolved_fps,
+            tracking=tracking,
+            timeline_ass_path=tl_ass,
+        )
+        nle_cfg = self.config.assembly.nle_export
+        xml_text = build_premiere_xml(
+            manifest,
+            tracking=tracking,
+            fps=resolved_fps,
+            timeline_ass_path=tl_ass,
+            timeline_srt_path=tl_srt,
+            use_absolute_paths=nle_cfg.use_absolute_paths,
+            apply_tracking_geometry=nle_cfg.apply_tracking_geometry,
+            apply_audio_filters=nle_cfg.apply_audio_filters,
+            accompaniment_gain_db=self.config.assembly.audio.accompaniment_gain_db,
+            default_facecam_ratio=self.config.vision.calibration.facecam_ratio,
+            jump_cut_crossfade_ms=self.config.assembly.audio.jump_cut_crossfade_ms,
+        )
+        target.write_text(xml_text, encoding="utf-8")
+        manifest.exports["premiere_xml"] = target
+        logger.info("[Stage 5] Exported Premiere Pro XML project -> '%s'", target)
+        return target
+
     def export_all(
         self,
         manifest: JobManifest,
@@ -1413,6 +2921,13 @@ class ProjectExporter:
             fps=resolved_fps,
             tracking=resolved_tracking,
         )
+        tl_srt = self._prepare_timeline_srt(
+            manifest,
+            target_dir=exports_dir,
+            fps=resolved_fps,
+            tracking=resolved_tracking,
+            timeline_ass_path=tl_ass,
+        )
 
         exported: dict[str, Path] = {}
         formats = self.config.integrations.export_formats
@@ -1428,26 +2943,47 @@ class ProjectExporter:
                 tracking=resolved_tracking,
                 timeline_ass_path=tl_ass,
             )
+        if formats.fcpxml:
+            exported["fcpxml"] = self.export_fcpxml(
+                manifest,
+                tracking=resolved_tracking,
+                timeline_ass_path=tl_ass,
+                timeline_srt_path=tl_srt,
+            )
+        if formats.otio:
+            exported["otio"] = self.export_otio(
+                manifest,
+                tracking=resolved_tracking,
+                timeline_ass_path=tl_ass,
+                timeline_srt_path=tl_srt,
+            )
+        if formats.premiere_xml:
+            exported["premiere_xml"] = self.export_premiere_xml(
+                manifest,
+                tracking=resolved_tracking,
+                timeline_ass_path=tl_ass,
+                timeline_srt_path=tl_srt,
+            )
         return exported
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    """Build the CLI parser for standalone Stage 5 MLT XML project export."""
+    """Build the CLI parser for standalone Stage 5 NLE timeline export."""
     parser = argparse.ArgumentParser(description="OmniClips Studio Stage 5 NLE project exporter")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Path to config.yaml")
     parser.add_argument("--manifest", type=Path, required=True, help="JobManifest JSON file")
     parser.add_argument(
         "--format",
-        choices=("both", "kdenlive", "shotcut"),
-        default="both",
-        help="Target NLE XML project format",
+        choices=("all", "both", "kdenlive", "shotcut", "fcpxml", "otio", "premiere_xml"),
+        default="all",
+        help="Target NLE timeline project format (default: all)",
     )
     parser.add_argument("--fps", type=float, help="Override timeline FPS")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for standalone Stage 5 Kdenlive/Shotcut XML export."""
+    """CLI entrypoint for standalone Stage 5 NLE project export."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     parser = build_arg_parser()
     args = parser.parse_args(argv)
@@ -1463,10 +2999,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     exporter = ProjectExporter(config)
 
-    if args.format in ("both", "kdenlive"):
+    if args.format in ("all", "both", "kdenlive"):
         exporter.export_kdenlive(manifest, tracking=tracking, fps=args.fps)
-    if args.format in ("both", "shotcut"):
+    if args.format in ("all", "both", "shotcut"):
         exporter.export_shotcut(manifest, tracking=tracking, fps=args.fps)
+    if args.format in ("all", "fcpxml"):
+        exporter.export_fcpxml(manifest, tracking=tracking, fps=args.fps)
+    if args.format in ("all", "otio"):
+        exporter.export_otio(manifest, tracking=tracking, fps=args.fps)
+    if args.format in ("all", "premiere_xml"):
+        exporter.export_premiere_xml(manifest, tracking=tracking, fps=args.fps)
 
     manifest.save(args.manifest)
     return 0

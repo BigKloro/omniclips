@@ -1,0 +1,110 @@
+{
+  "schema_version": "1.0",
+  "metadata": {
+    "pack_id": "podcast_story_pack",
+    "name": "Podcast & Story Pack",
+    "version": "1.0.0",
+    "author": "OmniClips Studio",
+    "description": "Clean sentence-case captions for multi-speaker interviews and story clips, calm highlight color, story beat lexicon, and relaxed duration rules.",
+    "tags": ["podcast", "story", "interview", "clean"],
+    "created_at": "2027-01-01T00:00:00Z",
+    "min_omniclips_version": "0.4.0"
+  },
+  "captions": {
+    "style": {
+      "font_name": "Arial",
+      "fonts_dir": null,
+      "font_size": 66.0,
+      "outline": 4.5,
+      "shadow": 2.5,
+      "uppercase": false,
+      "anchor_mode": "lower_third",
+      "split_seam_offset_px": 0,
+      "fullscreen_margin_v": 420,
+      "split_margin_l": 95,
+      "split_margin_r": 145,
+      "fullscreen_margin_l": 90,
+      "fullscreen_margin_r": 170,
+      "max_words_per_chunk": 4,
+      "max_chars_per_chunk": 26,
+      "pause_split_sec": 0.5,
+      "balance_orphans": true,
+      "min_word_display_sec": 0.16,
+      "active_word_scale_y": 104,
+      "active_word_color": "#5EEAD4",
+      "blurred_bg_sigma": 20.0,
+      "hook_overlay": {
+        "enabled": true,
+        "duration_sec": 3.2,
+        "auto_generate_local": true,
+        "font_name": null,
+        "font_size": 56.0,
+        "box_style": "pill",
+        "max_chars_per_line": 24,
+        "max_lines": 2,
+        "fullscreen_margin_v": 300,
+        "seam_gap_px": 24,
+        "fade_in_ms": 140,
+        "fade_out_ms": 200
+      },
+      "multilang": {
+        "enabled": false,
+        "backend": "local_glossary",
+        "target_languages": [],
+        "render_translated_videos": false,
+        "glossary_path": null
+      }
+    },
+    "ass_template": "[Script Info]\nTitle: Podcast & Story Pack Caption Template\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,66,&H00FFFFFF,&H00D4EA5E,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,2,90,170,420,1\nStyle: HookTitle,Arial,56,&H00FFFFFF,&H000000FF,&H20140F0F,&H60000000,-1,0,0,0,100,100,0,0,3,14,0,8,80,80,300,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.50,Default,,0,0,0,,Sample OmniClips caption\n"
+  },
+  "vocab_overrides": {
+    "you tube": "YouTube",
+    "tik tok": "TikTok",
+    "ai": "AI",
+    "api": "API",
+    "ceo": "CEO",
+    "q and a": "Q&A"
+  },
+  "lexicons": [
+    {
+      "name": "podcast_story_beats",
+      "language": "en",
+      "patterns": [
+        "the truth is",
+        "plot twist",
+        "nobody talks about",
+        "here is why",
+        "unpopular opinion",
+        "lesson learned",
+        "turning point",
+        "biggest mistake"
+      ],
+      "regex": [
+        "\\bplot\\s+twist\\b",
+        "\\bbiggest\\s+mistake\\b"
+      ]
+    }
+  ],
+  "publish": {
+    "enabled": true,
+    "min_publish_score": 52.0,
+    "tier_a_score": 74.0,
+    "max_dead_air_ratio": 0.25,
+    "skip_render_below_min_score": false,
+    "rules": {
+      "name": "podcast_story",
+      "min_duration_sec": 15.0,
+      "max_duration_sec": 90.0,
+      "require_vertical_1080x1920": true,
+      "lufs_tolerance_db": 2.5,
+      "max_true_peak_dbtp": -1.0,
+      "require_creator_credit": true,
+      "credit_template": "Credit: {creator}",
+      "required_hashtags": ["#podcast", "#storytime"],
+      "banned_phrases": [
+        "free download",
+        "leaked build"
+      ]
+    }
+  }
+}

@@ -275,12 +275,13 @@ export default function GuideTab({ anchor, onGoTo }) {
           />
         </Section>
 
-        <Section id="scoreboard" title="Scoreboard" goTo="scoreboard" onGoTo={onGoTo} intro="Track posted clip metrics to learn which edits perform best.">
+        <Section id="scoreboard" title="Scoreboard" goTo="scoreboard" onGoTo={onGoTo} intro="Track posted clip metrics and adapt highlight scoring automatically with Creator Taste.">
           <Steps
             items={[
               'Finished clips are added to the ledger automatically.',
               'After posting, click Log metrics to enter platform, URL, 24h and 72h views, watch %, and likes.',
               'Review the grouped breakdown by framing, quality tier, and hook presence.',
+              'Once enough samples accumulate from Scoreboard metrics and Clip Studio edits, Creator Taste adjusts highlight weights within a bounded cap (toggle, recompute, or reset anytime).',
             ]}
           />
         </Section>
@@ -298,7 +299,8 @@ export default function GuideTab({ anchor, onGoTo }) {
         <Section id="exports" title="Exports and settings" goTo="exports" onGoTo={onGoTo}>
           <Terms
             items={[
-              ['Editor projects', 'Export Kdenlive (.kdenlive) and Shotcut (.mlt) timelines for manual finishing.'],
+              ['Editor projects', 'Export DaVinci Resolve (.fcpxml), OpenTimelineIO (.otio), Premiere Pro (.xml), Kdenlive (.kdenlive), and Shotcut (.mlt) timelines plus .ass/.srt captions.'],
+              ['OmniClips Packs', 'Bundle caption styles (.ass template), transcription dictionaries, supercut lexicons, and publish rules into portable .ocpack.zip/.json files with merge or replace apply modes.'],
               ['AI model configuration', 'Set provider, primary model, fallback chain, and custom base URL.'],
               ['System health', 'Check availability of FFmpeg, yt-dlp, Python environments, and local models.'],
               ['Transcription dictionary', 'Persist spelling overrides for proper nouns and gaming slang.'],

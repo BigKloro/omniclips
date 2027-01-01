@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from schemas import (
     AppConfig,
     ClipSpec,
+    CreatorTasteProfile,
     CropMode,
     EditSegment,
     HeatmapPoint,
@@ -32,6 +33,11 @@ from schemas import (
     PublishTier,
     TranscriptDocument,
     WordTimestamp,
+)
+from vision.creator_taste import (
+    CreatorTasteEngine,
+    extract_taste_keywords,
+    format_taste_prompt_guidance,
 )
 from vision.llm_client import (
     LlmClient,
@@ -862,7 +868,7 @@ def extract_heatmap_sections(
     return merged_scored
 
 
-def score_candidate_window(
+def compute_candidate_feature_scores(
     words: Sequence[WordTimestamp],
     start_sec: float,
     end_sec: float,
@@ -879,11 +885,11 @@ def score_candidate_window(
     section_heatmap_score: float | None = None,
     heatmap_points: Sequence[HeatmapPoint] | None = None,
     section_offset_sec: float = 0.0,
-) -> float:
-    """Compute a 0-100 highlight score combining pacing, 0-3s hook, RMS dynamics & dead-air gating."""
+) -> dict[str, float]:
+    """Return individual scoring component values for a candidate window (used by Creator Taste)."""
     duration = end_sec - start_sec
     if duration <= 0.0 or duration < min_duration_sec or duration > max_duration_sec or not words:
-        return 0.0
+        return {}
 
     duration_score = max(0.0, 1.0 - abs(duration - 45.0) / 22.0) * 20.0
 
@@ -951,7 +957,7 @@ def score_candidate_window(
         section_offset_sec=section_offset_sec,
     )
 
-    total = (
+    base_total = (
         duration_score
         + pacing_score
         + lexical_energy_score
@@ -962,7 +968,135 @@ def score_candidate_window(
         + hm_boost
         - dead_air_penalty
     )
-    return round(max(0.0, min(100.0, total)), 2)
+    return {
+        "duration_sec": round(duration, 3),
+        "wps": round(wps, 3),
+        "duration_score": round(duration_score, 3),
+        "pacing_score": round(pacing_score, 3),
+        "lexical_energy_score": round(lexical_energy_score, 3),
+        "rms_score": round(rms_score, 3),
+        "hook_score": round(hook_score, 3),
+        "hook_component": round(hook_component, 3),
+        "speaker_bonus": round(speaker_bonus, 3),
+        "speaker_count": float(len(speakers)),
+        "boundary_score": round(boundary_score, 3),
+        "dead_air_ratio": round(dead_air_ratio, 4),
+        "dead_air_penalty": round(dead_air_penalty, 3),
+        "hm_boost": round(hm_boost, 3),
+        "base_total": round(max(0.0, min(100.0, base_total)), 2),
+    }
+
+
+def _apply_creator_taste_adjustment(
+    features: dict[str, float],
+    words: Sequence[WordTimestamp],
+    *,
+    taste_profile: CreatorTasteProfile | None,
+    max_taste_adjustment: float = 12.0,
+    title_or_hook: str | None = None,
+    crop_mode: CropMode | None = None,
+) -> tuple[float, float]:
+    """Return `(adjusted_score, net_taste_delta)` preserving exact baseline when inactive."""
+    base = float(features.get("base_total", 0.0))
+    if taste_profile is None or taste_profile.confidence <= 0.0:
+        return base, 0.0
+
+    conf = float(taste_profile.confidence)
+    w = taste_profile.weights
+    duration = float(features["duration_sec"])
+    wps = float(features["wps"])
+
+    # Smoothly shift optimal duration/pacing centers toward learned targets weighted by confidence
+    dur_target = 45.0 * (1.0 - conf) + float(taste_profile.preferred_duration_sec) * conf
+    dur_score = max(0.0, 1.0 - abs(duration - dur_target) / 22.0) * 20.0 * w.duration
+
+    wps_target = 2.9 * (1.0 - conf) + float(taste_profile.preferred_wps) * conf
+    wps_score = max(0.0, 1.0 - abs(wps - wps_target) / 2.2) * 20.0 * w.pacing
+
+    adjusted = (
+        dur_score
+        + wps_score
+        + float(features["lexical_energy_score"]) * w.lexical_energy
+        + float(features["rms_score"]) * w.rms_dynamics
+        + float(features["hook_component"]) * w.hook_quality
+        + float(features["speaker_bonus"]) * w.speaker_banter
+        + float(features["boundary_score"])
+        + float(features["hm_boost"]) * w.heatmap
+        - float(features["dead_air_penalty"]) * w.dead_air_penalty
+    )
+
+    if crop_mode and crop_mode in taste_profile.crop_mode_bias:
+        adjusted += float(taste_profile.crop_mode_bias[crop_mode]) * conf
+
+    kw_text = " ".join(w_obj.word for w_obj in words[:24])
+    if title_or_hook:
+        kw_text = f"{title_or_hook} {kw_text}"
+    tokens = extract_taste_keywords(kw_text)
+    kw_delta = 0.0
+    for tok in tokens:
+        if tok in taste_profile.boost_keywords:
+            kw_delta += float(taste_profile.boost_keywords[tok])
+        if tok in taste_profile.penalty_keywords:
+            kw_delta += float(taste_profile.penalty_keywords[tok])
+    kw_delta = max(-4.0, min(4.0, kw_delta * conf))
+    adjusted += kw_delta
+
+    cap = max(0.0, float(max_taste_adjustment))
+    delta = max(-cap, min(cap, adjusted - base))
+    final_score = round(max(0.0, min(100.0, base + delta)), 2)
+    actual_delta = round(final_score - base, 2)
+    return final_score, actual_delta
+
+
+def score_candidate_window(
+    words: Sequence[WordTimestamp],
+    start_sec: float,
+    end_sec: float,
+    *,
+    min_duration_sec: float = 30.0,
+    max_duration_sec: float = 58.0,
+    rms_envelope: AudioRmsEnvelope | None = None,
+    hook_window_sec: float = 3.0,
+    dead_air_min_gap_sec: float = 1.5,
+    dead_air_db_below_median: float = 6.0,
+    all_words: Sequence[WordTimestamp] | None = None,
+    start_idx: int | None = None,
+    global_median_db: float | None = None,
+    section_heatmap_score: float | None = None,
+    heatmap_points: Sequence[HeatmapPoint] | None = None,
+    section_offset_sec: float = 0.0,
+    taste_profile: CreatorTasteProfile | None = None,
+    max_taste_adjustment: float = 12.0,
+    crop_mode: CropMode | None = None,
+) -> float:
+    """Compute a 0-100 highlight score combining pacing, 0-3s hook, RMS dynamics, dead-air & taste."""
+    features = compute_candidate_feature_scores(
+        words,
+        start_sec,
+        end_sec,
+        min_duration_sec=min_duration_sec,
+        max_duration_sec=max_duration_sec,
+        rms_envelope=rms_envelope,
+        hook_window_sec=hook_window_sec,
+        dead_air_min_gap_sec=dead_air_min_gap_sec,
+        dead_air_db_below_median=dead_air_db_below_median,
+        all_words=all_words,
+        start_idx=start_idx,
+        global_median_db=global_median_db,
+        section_heatmap_score=section_heatmap_score,
+        heatmap_points=heatmap_points,
+        section_offset_sec=section_offset_sec,
+    )
+    if not features:
+        return 0.0
+    final_score, _ = _apply_creator_taste_adjustment(
+        features,
+        words,
+        taste_profile=taste_profile,
+        max_taste_adjustment=max_taste_adjustment,
+        crop_mode=crop_mode,
+    )
+    return final_score
 
 
 def infer_crop_mode(
@@ -970,14 +1104,17 @@ def infer_crop_mode(
     *,
     suggested_mode: CropMode | None = None,
     has_corner_webcam: bool | None = None,
+    preferred_crop_mode: CropMode | None = None,
 ) -> CropMode:
-    """Determine the preferred vertical crop layout from webcam presence or transcript context."""
+    """Determine the preferred vertical crop layout from webcam presence, taste, or transcript."""
     if has_corner_webcam is True:
         return "split_facecam_gameplay"
     if has_corner_webcam is False:
         return "vertical_9_16"
     if suggested_mode is not None:
         return suggested_mode
+    if preferred_crop_mode is not None:
+        return preferred_crop_mode
     speakers = {w.speaker for w in words if w.speaker}
     return "split_facecam_gameplay" if len(speakers) <= 2 else "vertical_9_16"
 
@@ -1051,8 +1188,10 @@ def generate_heuristic_candidates(
     section_heatmap_score: float | None = None,
     heatmap_points: Sequence[HeatmapPoint] | None = None,
     section_offset_sec: float = 0.0,
+    taste_profile: CreatorTasteProfile | None = None,
+    max_taste_adjustment: float = 12.0,
 ) -> list[GeminiHighlightCandidate]:
-    """Generate scored non-overlapping highlight candidates from anchors + local RMS envelope."""
+    """Generate scored non-overlapping highlight candidates from anchors + local RMS + taste."""
     words = transcript.words or [w for seg in transcript.segments for w in seg.words]
     if not words or (words[-1].end - words[0].start) < min_duration_sec:
         return []
@@ -1065,6 +1204,11 @@ def generate_heuristic_candidates(
         rms_envelope=rms_envelope,
     )
     global_med = rms_envelope.global_median_db() if rms_envelope is not None else None
+    pref_crop = (
+        taste_profile.preferred_crop_mode
+        if (taste_profile is not None and taste_profile.confidence >= 0.35)
+        else None
+    )
 
     scored_windows: list[tuple[float, float, float, list[WordTimestamp]]] = []
     seen_spans: set[tuple[float, float]] = set()
@@ -1103,6 +1247,9 @@ def generate_heuristic_candidates(
             section_heatmap_score=section_heatmap_score,
             heatmap_points=heatmap_points,
             section_offset_sec=section_offset_sec,
+            taste_profile=taste_profile,
+            max_taste_adjustment=max_taste_adjustment,
+            crop_mode=infer_crop_mode(seg_words, preferred_crop_mode=pref_crop),
         )
         scored_windows.append((score, s_sec, e_sec, seg_words))
 
@@ -1123,7 +1270,7 @@ def generate_heuristic_candidates(
                 title=title,
                 virality_score=score,
                 rationale="Local RMS dynamics, 0-3s hook quality, pacing, and boundary alignment score.",
-                suggested_crop_mode=infer_crop_mode(seg_words),
+                suggested_crop_mode=infer_crop_mode(seg_words, preferred_crop_mode=pref_crop),
             )
         )
         if len(selected) >= max_clips:
@@ -1447,6 +1594,7 @@ class HighlightFinder:
         window_block: str | None = None,
         window_bounds: tuple[float, float] | None = None,
         contact_sheet_captions: Sequence[str] | None = None,
+        taste_profile: CreatorTasteProfile | None = None,
     ) -> str:
         """Format the audio-annotated transcript window (and optional contact sheet index) into a prompt."""
         if window_block is not None:
@@ -1465,6 +1613,13 @@ class HighlightFinder:
             if window_bounds is not None
             else ""
         )
+        taste_header = ""
+        if (
+            taste_profile is not None
+            and taste_profile.confidence > 0.0
+            and self.config.creator_taste.inject_into_llm_prompt
+        ):
+            taste_header = "\n" + format_taste_prompt_guidance(taste_profile)
         visual_header = ""
         if contact_sheet_captions:
             caps = "\n".join(
@@ -1484,7 +1639,7 @@ class HighlightFinder:
             "- Open on a compelling hook or high-energy reaction and end cleanly on a complete thought/payoff.\n"
             "- Avoid overlapping clips and assign a realistic virality_score (0-100) and short title.\n"
             "- Recommend suggested_crop_mode ('split_facecam_gameplay', 'vertical_9_16', or 'fullscreen').\n\n"
-            f"{window_header}{visual_header}"
+            f"{window_header}{taste_header}{visual_header}"
             "TRANSCRIPT:\n"
             f"{wrapped_transcript}"
         )
@@ -1525,9 +1680,11 @@ class HighlightFinder:
         section_heatmap_score: float | None = None,
         heatmap_points: Sequence[HeatmapPoint] | None = None,
         section_offset_sec: float = 0.0,
+        taste_profile: CreatorTasteProfile | None = None,
     ) -> list[ClipSpec]:
         """Select top word-snapped highlights with RMS hook scoring and populate `manifest.clips`."""
         h_cfg = self.config.highlights
+        t_cfg = self.config.creator_taste
         resolved_max_clips = max_clips if max_clips is not None else h_cfg.max_clips
         resolved_min_dur = min_duration_sec if min_duration_sec is not None else h_cfg.min_duration_sec
         resolved_max_dur = max_duration_sec if max_duration_sec is not None else h_cfg.max_duration_sec
@@ -1535,6 +1692,18 @@ class HighlightFinder:
             allow_heuristic_fallback
             if allow_heuristic_fallback is not None
             else h_cfg.gemini_fallback_to_heuristic
+        )
+
+        active_taste = (
+            taste_profile
+            if taste_profile is not None
+            else (CreatorTasteEngine(self.config).load_active_profile() if t_cfg.enabled else None)
+        )
+        max_taste_adj = t_cfg.max_score_adjustment
+        pref_crop = (
+            active_taste.preferred_crop_mode
+            if (active_taste is not None and active_taste.confidence >= 0.35)
+            else None
         )
 
         if transcript is None:
@@ -1582,6 +1751,8 @@ class HighlightFinder:
                 section_heatmap_score=section_heatmap_score,
                 heatmap_points=heatmap_points,
                 section_offset_sec=section_offset_sec,
+                taste_profile=active_taste,
+                max_taste_adjustment=max_taste_adj,
             )
 
         llm_client = self._get_llm_client()
@@ -1638,6 +1809,8 @@ class HighlightFinder:
                             dead_air_min_gap_sec=h_cfg.dead_air_min_gap_sec,
                             dead_air_db_below_median=h_cfg.dead_air_db_below_median,
                             rms_envelope=resolved_rms,
+                            taste_profile=active_taste,
+                            max_taste_adjustment=max_taste_adj,
                         )
                         contact_sheets = extract_vlm_contact_sheets(
                             manifest.source_path,
@@ -1666,6 +1839,7 @@ class HighlightFinder:
                         window_block=win.transcript_block,
                         window_bounds=(win.start_sec, win.end_sec),
                         contact_sheet_captions=[cap for cap, _ in win_sheets] if win_sheets else None,
+                        taste_profile=active_taste,
                     )
                     gemini_resp = self._invoke_gemini(
                         prompt,
@@ -1706,8 +1880,22 @@ class HighlightFinder:
                 used_heuristic = True
 
         processed: list[
-            tuple[float, float, float, float, float, float, float, GeminiHighlightCandidate, list[WordTimestamp]]
+            tuple[
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                GeminiHighlightCandidate,
+                list[WordTimestamp],
+                CropMode,
+                dict[str, float],
+                float | None,
+            ]
         ] = []
+        taste_active = active_taste is not None and active_taste.confidence > 0.0
 
         def _process_cands(cands: Sequence[GeminiHighlightCandidate], is_heur: bool) -> None:
             for cand in cands:
@@ -1718,23 +1906,12 @@ class HighlightFinder:
                         e_idx += 1
                     s_sec, e_sec = words[s_idx].start, words[e_idx].end
                     seg_words = list(words[s_idx : e_idx + 1])
-                    blended_score = round(cand.virality_score, 2)
-                else:
-                    snapped = snap_to_word_boundaries(
-                        words,
-                        cand.start_sec,
-                        cand.end_sec,
-                        min_duration_sec=resolved_min_dur,
-                        max_duration_sec=resolved_max_dur,
-                        snap_window_sec=h_cfg.snap_window_sec,
-                        pause_boundary_sec=h_cfg.pause_boundary_sec,
+                    resolved_crop = infer_crop_mode(
+                        seg_words,
+                        suggested_mode=cand.suggested_crop_mode,
+                        preferred_crop_mode=pref_crop,
                     )
-                    if snapped is None:
-                        continue
-                    s_sec, e_sec, seg_words = snapped
-                    s_idx = _nearest_word_index(words, seg_words[0].start)
-                    e_idx = min(len(words) - 1, max(s_idx, _nearest_word_end_index(words, seg_words[-1].end)))
-                    heuristic_score = score_candidate_window(
+                    features = compute_candidate_feature_scores(
                         seg_words,
                         s_sec,
                         e_sec,
@@ -1751,6 +1928,64 @@ class HighlightFinder:
                         heatmap_points=heatmap_points,
                         section_offset_sec=section_offset_sec,
                     )
+                    if features:
+                        adjusted_heur, taste_delta = _apply_creator_taste_adjustment(
+                            features,
+                            seg_words,
+                            taste_profile=active_taste,
+                            max_taste_adjustment=max_taste_adj,
+                            title_or_hook=cand.title,
+                            crop_mode=resolved_crop,
+                        )
+                        blended_score = round(adjusted_heur, 2)
+                    else:
+                        taste_delta = 0.0
+                        blended_score = round(cand.virality_score, 2)
+                else:
+                    snapped = snap_to_word_boundaries(
+                        words,
+                        cand.start_sec,
+                        cand.end_sec,
+                        min_duration_sec=resolved_min_dur,
+                        max_duration_sec=resolved_max_dur,
+                        snap_window_sec=h_cfg.snap_window_sec,
+                        pause_boundary_sec=h_cfg.pause_boundary_sec,
+                    )
+                    if snapped is None:
+                        continue
+                    s_sec, e_sec, seg_words = snapped
+                    s_idx = _nearest_word_index(words, seg_words[0].start)
+                    e_idx = min(len(words) - 1, max(s_idx, _nearest_word_end_index(words, seg_words[-1].end)))
+                    resolved_crop = infer_crop_mode(
+                        seg_words,
+                        suggested_mode=cand.suggested_crop_mode,
+                        preferred_crop_mode=pref_crop,
+                    )
+                    features = compute_candidate_feature_scores(
+                        seg_words,
+                        s_sec,
+                        e_sec,
+                        min_duration_sec=resolved_min_dur,
+                        max_duration_sec=resolved_max_dur,
+                        rms_envelope=resolved_rms,
+                        hook_window_sec=h_cfg.hook_window_sec,
+                        dead_air_min_gap_sec=h_cfg.dead_air_min_gap_sec,
+                        dead_air_db_below_median=h_cfg.dead_air_db_below_median,
+                        all_words=words,
+                        start_idx=s_idx,
+                        global_median_db=global_med_db,
+                        section_heatmap_score=section_heatmap_score,
+                        heatmap_points=heatmap_points,
+                        section_offset_sec=section_offset_sec,
+                    )
+                    adjusted_heur, taste_delta = _apply_creator_taste_adjustment(
+                        features,
+                        seg_words,
+                        taste_profile=active_taste,
+                        max_taste_adjustment=max_taste_adj,
+                        title_or_hook=cand.title,
+                        crop_mode=resolved_crop,
+                    )
                     hm_boost_llm, _ = _resolve_heatmap_boost(
                         s_sec,
                         e_sec,
@@ -1759,7 +1994,7 @@ class HighlightFinder:
                         section_offset_sec=section_offset_sec,
                     )
                     blended_score = round(
-                        min(100.0, 0.70 * cand.virality_score + 0.30 * heuristic_score + 0.70 * hm_boost_llm),
+                        min(100.0, 0.70 * cand.virality_score + 0.30 * adjusted_heur + 0.70 * hm_boost_llm),
                         2,
                     )
 
@@ -1808,6 +2043,9 @@ class HighlightFinder:
                         dead_air_ratio,
                         cand,
                         seg_words,
+                        resolved_crop,
+                        features,
+                        (taste_delta if taste_active else None),
                     )
                 )
 
@@ -1832,6 +2070,9 @@ class HighlightFinder:
             dead_air_ratio,
             cand,
             seg_words,
+            resolved_crop,
+            features,
+            clip_taste_delta,
         ) in processed:
             if any(
                 _overlap_ratio(padded_start, padded_end, prev.start_sec, prev.end_sec)
@@ -1867,13 +2108,15 @@ class HighlightFinder:
                     virality_score=score,
                     rationale=cand.rationale,
                     speakers=clip_speakers,
-                    crop_mode=infer_crop_mode(seg_words, suggested_mode=cand.suggested_crop_mode),
+                    crop_mode=resolved_crop,
                     pre_roll_sec=applied_pre,
                     post_roll_sec=applied_post,
                     hook_score=hook_val,
                     dead_air_ratio=dead_air_ratio,
                     edit_segments=edit_segments,
                     heatmap_score=resolved_hm,
+                    scoring_features=features,
+                    taste_adjustment=clip_taste_delta,
                 )
             )
             if len(selected_clips) >= resolved_max_clips:
@@ -1881,10 +2124,11 @@ class HighlightFinder:
 
         manifest.clips = selected_clips
         logger.info(
-            "[Stage 3] Selected %d highlight clip(s) (model='%s', heuristic=%s)",
+            "[Stage 3] Selected %d highlight clip(s) (model='%s', heuristic=%s, taste_active=%s)",
             len(selected_clips),
             selected_model,
             used_heuristic,
+            taste_active,
         )
         return selected_clips
 

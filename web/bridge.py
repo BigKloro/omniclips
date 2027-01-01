@@ -32,7 +32,7 @@ if __package__ in (None, ""):
 import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -79,6 +79,7 @@ logger = logging.getLogger("omniclips.web.bridge")
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MEDIA_TYPE_MAP = {
     ".ass": "text/plain; charset=utf-8",
+    ".fcpxml": "application/xml",
     ".jpeg": "image/jpeg",
     ".jpg": "image/jpeg",
     ".json": "application/json",
@@ -87,11 +88,13 @@ _MEDIA_TYPE_MAP = {
     ".mlt": "application/xml",
     ".mov": "video/quicktime",
     ".mp4": "video/mp4",
+    ".otio": "application/json",
     ".png": "image/png",
     ".srt": "text/plain; charset=utf-8",
     ".wav": "audio/wav",
     ".webm": "video/webm",
     ".webp": "image/webp",
+    ".xml": "application/xml",
 }
 _DEFAULT_SYSTEM_FONTS = [
     "Arial Black",
@@ -235,6 +238,30 @@ class LexiconSavePayload(StrictBaseModel):
     language: str = "auto"
     patterns: list[str] = Field(default_factory=list)
     regex: list[str] = Field(default_factory=list)
+
+
+class PackExportPayload(StrictBaseModel):
+    """Payload for bundling workspace settings into a shareable OmniClips Pack."""
+
+    pack_id: str | None = None
+    name: str = Field(..., min_length=1, max_length=80)
+    version: str = Field(default="1.0.0", min_length=1, max_length=32)
+    author: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=500)
+    tags: list[str] = Field(default_factory=list)
+    include_captions: bool = True
+    include_vocab: bool = True
+    include_lexicons: bool = True
+    include_publish: bool = True
+    lexicon_names: list[str] | None = None
+
+
+class PackApplyPayload(StrictBaseModel):
+    """Payload for applying an OmniClips Pack to the active workspace."""
+
+    mode: Literal["merge", "replace"] = "merge"
+    components: list[str] | None = None
+    persist_config: bool = True
 
 
 class JobRunRequestPayload(StrictBaseModel):
@@ -1177,9 +1204,30 @@ def _resolve_manifest_media(
             target = exp
         elif config is not None:
             target = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}.mlt"
+    elif asset_key == "fcpxml":
+        exp = manifest.exports.get("fcpxml")
+        if isinstance(exp, Path):
+            target = exp
+        elif config is not None:
+            target = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}.fcpxml"
+    elif asset_key == "otio":
+        exp = manifest.exports.get("otio")
+        if isinstance(exp, Path):
+            target = exp
+        elif config is not None:
+            target = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}.otio"
+    elif asset_key == "premiere_xml":
+        exp = manifest.exports.get("premiere_xml")
+        if isinstance(exp, Path):
+            target = exp
+        elif config is not None:
+            target = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}_premiere.xml"
     elif asset_key == "timeline_ass":
         if config is not None:
             target = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}_timeline.ass"
+    elif asset_key == "timeline_srt":
+        if config is not None:
+            target = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}_timeline.srt"
     elif asset_key.startswith("clip:"):
         clip_id = asset_key.removeprefix("clip:")
         clip = next((c for c in manifest.clips if c.clip_id == clip_id), None)
@@ -1286,10 +1334,33 @@ def _build_media_urls(
     if isinstance(shotcut_path, Path) and shotcut_path.is_file():
         urls["shotcut"] = f"{base}/shotcut"
 
+    fcpxml_path = manifest.exports.get("fcpxml")
+    if not isinstance(fcpxml_path, Path) and config is not None:
+        fcpxml_path = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}.fcpxml"
+    if isinstance(fcpxml_path, Path) and fcpxml_path.is_file():
+        urls["fcpxml"] = f"{base}/fcpxml"
+
+    otio_path = manifest.exports.get("otio")
+    if not isinstance(otio_path, Path) and config is not None:
+        otio_path = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}.otio"
+    if isinstance(otio_path, Path) and otio_path.is_file():
+        urls["otio"] = f"{base}/otio"
+
+    premiere_path = manifest.exports.get("premiere_xml")
+    if not isinstance(premiere_path, Path) and config is not None:
+        premiere_path = (
+            config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}_premiere.xml"
+        )
+    if isinstance(premiere_path, Path) and premiere_path.is_file():
+        urls["premiere_xml"] = f"{base}/premiere_xml"
+
     if config is not None:
         tl_ass = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}_timeline.ass"
         if tl_ass.is_file():
             urls["timeline_ass"] = f"{base}/timeline_ass"
+        tl_srt = config.paths.exports_dir / manifest.job_id / f"{manifest.job_id}_timeline.srt"
+        if tl_srt.is_file():
+            urls["timeline_srt"] = f"{base}/timeline_srt"
 
     for sec in manifest.downloaded_sections:
         if sec.file_path.is_file():
@@ -1801,7 +1872,10 @@ def create_app(
 
     def _is_media_get_path(request: Request, path: str) -> bool:
         return request.method == "GET" and (
-            "/media/" in path or "/sections/" in path or path.startswith("/api/branding/file/")
+            "/media/" in path
+            or "/sections/" in path
+            or path.startswith("/api/branding/file/")
+            or (path.startswith("/api/packs/") and path.endswith("/download"))
         )
 
     def _extract_presented_token(request: Request) -> str:
@@ -1820,7 +1894,7 @@ def create_app(
             ("/rerender", "/translate", "/enhance", "/exports/client", "/exports/compilation")
         )
 
-    app = FastAPI(title="OmniClips Studio Web Bridge", version="0.3.1")
+    app = FastAPI(title="OmniClips Studio Web Bridge", version="0.4.0")
 
     @app.middleware("http")
     async def _security_middleware(request: Request, call_next: Any) -> Any:
@@ -2048,6 +2122,10 @@ def create_app(
             ("audio", "diarization", "hf_token_env"),
             ("vision", "yunet_model_path"),
             ("scoreboard", "csv_path"),
+            ("creator_taste", "profile_path"),
+            ("creator_taste", "edits_log_path"),
+            ("packs", "packs_dir"),
+            ("packs", "builtin_dir"),
             ("supercut", "lexicon_dir"),
             ("assembly", "branding", "assets_dir"),
             ("assembly", "captions", "multilang", "glossary_path"),
@@ -3140,6 +3218,11 @@ def create_app(
                 raise HTTPException(status_code=404, detail=f"Clip '{clip_id}' not found in job '{job_id}'.")
 
             clip = manifest.clips[clip_idx]
+            old_dur = clip.duration_sec
+            old_start = clip.start_sec
+            old_end = clip.end_sec
+            old_crop = clip.crop_mode
+            old_hook = clip.hook_text
             new_start = round(float(payload.start_sec), 3) if payload.start_sec is not None else clip.start_sec
             new_end = round(float(payload.end_sec), 3) if payload.end_sec is not None else clip.end_sec
             if new_end <= new_start:
@@ -3259,7 +3342,40 @@ def create_app(
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
 
             manifest.save(manifest_file)
-            return manifest.clips[clip_idx].model_dump(mode="json")
+            saved_clip = manifest.clips[clip_idx]
+            dur_changed = abs(saved_clip.duration_sec - old_dur) >= 0.25
+            crop_changed = saved_clip.crop_mode != old_crop
+            hook_changed = (saved_clip.hook_text or "") != (old_hook or "")
+            if (
+                dur_changed
+                or crop_changed
+                or hook_changed
+                or payload.apply_dead_air_jump_cuts is not None
+                or payload.snap_to_words
+            ):
+                try:
+                    from vision.creator_taste import CreatorTasteEngine, create_edit_event
+
+                    CreatorTasteEngine(resolved_config).record_edit_event(
+                        create_edit_event(
+                            job_id=manifest.job_id,
+                            clip_id=saved_clip.clip_id,
+                            action="patch_clip",
+                            old_duration_sec=old_dur,
+                            new_duration_sec=saved_clip.duration_sec,
+                            delta_start_sec=saved_clip.start_sec - old_start,
+                            delta_end_sec=saved_clip.end_sec - old_end,
+                            old_crop_mode=old_crop,
+                            new_crop_mode=saved_clip.crop_mode,
+                            hook_changed=hook_changed,
+                            hook_text=saved_clip.hook_text,
+                            applied_jump_cuts=payload.apply_dead_air_jump_cuts,
+                            snapped_to_words=bool(payload.snap_to_words),
+                        )
+                    )
+                except Exception as exc:
+                    logger.debug("Creator Taste edit event skipped on patch_clip: %s", exc)
+            return saved_clip.model_dump(mode="json")
 
     @app.post("/api/jobs/{job_id}/clips/{clip_id}/rerender")
     def rerender_clip(
@@ -3288,6 +3404,11 @@ def create_app(
                 job_cfg = resolved_config.model_copy(deep=True)
             _apply_caption_style_overrides(job_cfg, payload.caption_style)
             clip = manifest.clips[clip_idx]
+            old_dur = clip.duration_sec
+            old_start = clip.start_sec
+            old_end = clip.end_sec
+            old_crop = clip.crop_mode
+            old_hook = clip.hook_text
 
             allowed_roots = _allowed_workspace_roots(job_cfg) + [
                 job_cfg.assembly.branding.assets_dir.resolve()
@@ -3456,6 +3577,30 @@ def create_app(
                 ScoreboardManager(job_cfg).log_job(manifest)
 
             manifest.save(manifest_file)
+            dur_changed = abs(clip.duration_sec - old_dur) >= 0.25
+            crop_changed = clip.crop_mode != old_crop
+            hook_changed = (clip.hook_text or "") != (old_hook or "")
+            if dur_changed or crop_changed or hook_changed:
+                try:
+                    from vision.creator_taste import CreatorTasteEngine, create_edit_event
+
+                    CreatorTasteEngine(job_cfg).record_edit_event(
+                        create_edit_event(
+                            job_id=manifest.job_id,
+                            clip_id=clip.clip_id,
+                            action="rerender_clip",
+                            old_duration_sec=old_dur,
+                            new_duration_sec=clip.duration_sec,
+                            delta_start_sec=clip.start_sec - old_start,
+                            delta_end_sec=clip.end_sec - old_end,
+                            old_crop_mode=old_crop,
+                            new_crop_mode=clip.crop_mode,
+                            hook_changed=hook_changed,
+                            hook_text=clip.hook_text,
+                        )
+                    )
+                except Exception as exc:
+                    logger.debug("Creator Taste edit event skipped on rerender_clip: %s", exc)
             return {
                 "clip": clip.model_dump(mode="json"),
                 "rendered_video": rendered_video,
@@ -3888,6 +4033,218 @@ def create_app(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    def _taste_status_payload(profile: Any | None = None) -> dict[str, Any]:
+        from vision.creator_taste import CreatorTasteEngine
+
+        engine = CreatorTasteEngine(resolved_config)
+        resolved_profile = profile if profile is not None else (engine.load_profile() or engine.fit())
+        active = engine.load_active_profile() is not None
+        edits = engine.load_edit_events()
+        return {
+            "config": resolved_config.creator_taste.model_dump(mode="json"),
+            "profile": resolved_profile.model_dump(mode="json"),
+            "active": active,
+            "recent_edits_count": len(edits),
+        }
+
+    @app.get("/api/taste")
+    def get_taste_status() -> dict[str, Any]:
+        return _taste_status_payload()
+
+    @app.post("/api/taste/fit")
+    def post_taste_fit() -> dict[str, Any]:
+        from vision.creator_taste import CreatorTasteEngine
+
+        profile = CreatorTasteEngine(resolved_config).fit_and_save()
+        return _taste_status_payload(profile)
+
+    @app.post("/api/taste/reset")
+    def post_taste_reset(clear_edits: bool = Query(default=False)) -> dict[str, Any]:
+        from vision.creator_taste import CreatorTasteEngine
+
+        profile = CreatorTasteEngine(resolved_config).reset(clear_edits=clear_edits)
+        return _taste_status_payload(profile)
+
+    @app.get("/api/packs")
+    def list_packs() -> dict[str, Any]:
+        from post.packs import PackManager
+
+        manager = PackManager(resolved_config, config_path=config_path)
+        items = manager.list_packs()
+        enriched: list[dict[str, Any]] = []
+        for item in items:
+            pid = item["pack_id"]
+            dl_base = f"/api/packs/{pid}/download"
+            signed = _sign_media_url(dl_base, resolved_api_token)
+            sep = "&" if "?" in signed else "?"
+            enriched.append(
+                {
+                    **item,
+                    "download_zip_url": f"{signed}{sep}format=zip",
+                    "download_json_url": f"{signed}{sep}format=json",
+                }
+            )
+        return {"packs": enriched}
+
+    @app.get("/api/packs/{pack_id}")
+    def get_pack(pack_id: str) -> dict[str, Any]:
+        from post.packs import PackManager, validate_pack_id
+
+        try:
+            safe_id = validate_pack_id(pack_id)
+            manager = PackManager(resolved_config, config_path=config_path)
+            pack, is_builtin = manager.load_pack(safe_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"pack": pack.model_dump(mode="json"), "builtin": is_builtin}
+
+    @app.get("/api/packs/{pack_id}/download")
+    def download_pack(
+        pack_id: str,
+        format: Literal["zip", "json"] = Query(default="zip"),
+    ) -> Response:
+        from post.packs import (
+            PackManager,
+            serialize_pack_json,
+            serialize_pack_zip,
+            validate_pack_id,
+        )
+
+        try:
+            safe_id = validate_pack_id(pack_id)
+            manager = PackManager(resolved_config, config_path=config_path)
+            pack, _ = manager.load_pack(safe_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        if format == "json":
+            payload_bytes = serialize_pack_json(pack)
+            filename = f"{safe_id}.ocpack.json"
+            media_type = "application/json"
+        else:
+            payload_bytes = serialize_pack_zip(pack)
+            filename = f"{safe_id}.ocpack.zip"
+            media_type = "application/zip"
+
+        return Response(
+            content=payload_bytes,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.post("/api/packs/export")
+    def export_pack(payload: PackExportPayload) -> dict[str, Any]:
+        from post.packs import PackManager, PackTooLargeError, slugify_pack_id, validate_pack_id
+
+        with config_lock:
+            manager = PackManager(resolved_config, config_path=config_path)
+            try:
+                pack_id = validate_pack_id(payload.pack_id) if payload.pack_id else slugify_pack_id(payload.name)
+                pack = manager.build_pack_from_workspace(
+                    pack_id=pack_id,
+                    name=payload.name,
+                    version=payload.version,
+                    author=payload.author,
+                    description=payload.description,
+                    tags=payload.tags,
+                    include_captions=payload.include_captions,
+                    include_vocab=payload.include_vocab,
+                    include_lexicons=payload.include_lexicons,
+                    include_publish=payload.include_publish,
+                    lexicon_names=payload.lexicon_names,
+                )
+                saved_path = manager.save_pack(pack)
+            except PackTooLargeError as exc:
+                raise HTTPException(status_code=413, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return {
+            "pack_id": pack.metadata.pack_id,
+            "path": saved_path.as_posix(),
+            "pack": pack.model_dump(mode="json"),
+        }
+
+    @app.post("/api/packs/import")
+    async def import_pack(
+        request: Request,
+        filename: str = Query(default="pack.ocpack.zip"),
+    ) -> dict[str, Any]:
+        from post.packs import MAX_PACK_ARCHIVE_BYTES, PackManager, PackTooLargeError, parse_pack_bytes
+
+        chunks: list[bytes] = []
+        total_bytes = 0
+        async for chunk in request.stream():
+            total_bytes += len(chunk)
+            if total_bytes > MAX_PACK_ARCHIVE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Pack archive exceeds maximum upload size ({MAX_PACK_ARCHIVE_BYTES} bytes).",
+                )
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
+
+        safe_filename = Path(filename or "pack.ocpack.zip").name or "pack.ocpack.zip"
+        try:
+            pack = parse_pack_bytes(raw_bytes, filename=safe_filename)
+        except PackTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        with config_lock:
+            manager = PackManager(resolved_config, config_path=config_path)
+            saved_path = manager.save_pack(pack)
+        return {
+            "pack_id": pack.metadata.pack_id,
+            "path": saved_path.as_posix(),
+            "pack": pack.model_dump(mode="json"),
+        }
+
+    @app.post("/api/packs/{pack_id}/apply")
+    def apply_pack_route(pack_id: str, payload: PackApplyPayload) -> dict[str, Any]:
+        from post.packs import PackManager, validate_pack_id
+
+        with config_lock:
+            try:
+                safe_id = validate_pack_id(pack_id)
+                manager = PackManager(resolved_config, config_path=config_path)
+                pack, _ = manager.load_pack(safe_id)
+                summary = manager.apply_pack(
+                    pack,
+                    mode=payload.mode,
+                    components=payload.components,
+                    persist_config=payload.persist_config,
+                )
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return summary
+
+    @app.delete("/api/packs/{pack_id}")
+    def delete_pack_route(pack_id: str) -> dict[str, Any]:
+        from post.packs import PackManager, validate_pack_id
+
+        try:
+            safe_id = validate_pack_id(pack_id)
+            manager = PackManager(resolved_config, config_path=config_path)
+            manager.delete_pack(safe_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"deleted": True, "pack_id": safe_id}
 
     @app.post("/api/discovery")
     def run_discovery(payload: DiscoveryRequestPayload) -> dict[str, Any]:

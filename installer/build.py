@@ -48,7 +48,7 @@ FFMPEG = {
 # Allowlist on purpose: nothing from data/, cookies.txt or assets/branding may leak into the bundle.
 APP_FILES = [
     "orchestrator.py", "schemas.py", "config.yaml", "vocab_overrides.json", "LICENSE",
-    "assembly", "audio", "ingest", "lexicons", "post", "vision", "web", "frontend/dist",
+    "assembly", "audio", "ingest", "lexicons", "packs", "post", "vision", "web", "frontend/dist",
     "installer/launcher.py",
 ]  # fmt: skip
 

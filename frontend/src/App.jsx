@@ -87,7 +87,7 @@ const PAGE_META = {
   },
   exports: {
     title: 'Export projects and tune defaults',
-    sub: 'Download Kdenlive or Shotcut timelines, pick your AI model, and check system tools.',
+    sub: 'Download DaVinci Resolve, Premiere Pro, OpenTimelineIO, Kdenlive, or Shotcut timelines, manage packs, and check tools.',
   },
   hub: {
     title: 'Workspace tools and diagnostics',

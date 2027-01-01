@@ -151,6 +151,7 @@ class ScoreboardManager:
         *,
         csv_path: Path | str | None = None,
     ) -> None:
+        self._config = config
         if csv_path is not None:
             self.csv_path = Path(csv_path)
         elif config is not None:
@@ -360,6 +361,17 @@ class ScoreboardManager:
             validated = ScoreboardEntry.model_validate(merged)
             entries[target_idx] = validated
             self._write_entries_atomic(entries)
+            if (
+                self._config is not None
+                and self._config.creator_taste.enabled
+                and self._config.creator_taste.auto_update
+            ):
+                try:
+                    from vision.creator_taste import CreatorTasteEngine
+
+                    CreatorTasteEngine(self._config).fit_and_save(entries=entries)
+                except Exception:
+                    pass
             return validated
 
     def build_report(

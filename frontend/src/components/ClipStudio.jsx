@@ -1443,10 +1443,21 @@ export default function ClipStudio({
                 <div className="stack-sm">
                   <div className="row-between wrap">
                     <h3 className="subheading">Publish quality check</h3>
-                    <span className={`status-label ${tierTone}`}>
-                      Tier {activeClip.publish_tier || 'N/A'} · Score{' '}
-                      {Math.round(activeClip.publish_check?.score ?? activeClip.virality_score ?? 0)}
-                    </span>
+                    <div className="row wrap" style={{ gap: 6 }}>
+                      {activeClip.taste_adjustment != null && activeClip.taste_adjustment !== 0 && (
+                        <span
+                          className={`status-label ${activeClip.taste_adjustment > 0 ? 'success' : 'warn'}`}
+                          title="Closed-loop Creator Taste score adjustment"
+                        >
+                          {activeClip.taste_adjustment > 0 ? '+' : ''}
+                          {Number(activeClip.taste_adjustment).toFixed(1)} taste
+                        </span>
+                      )}
+                      <span className={`status-label ${tierTone}`}>
+                        Tier {activeClip.publish_tier || 'N/A'} · Score{' '}
+                        {Math.round(activeClip.publish_check?.score ?? activeClip.virality_score ?? 0)}
+                      </span>
+                    </div>
                   </div>
 
                   {(activeClip.publish_check?.violations || []).map((v, i) => (

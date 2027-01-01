@@ -27,6 +27,8 @@ def test_seed_workspace_is_portable_and_keeps_user_edits(tmp_path):
         cfg.resolve_whisper_cpp_vad_model(),
         cfg.vision.yunet_model_path,
     }
+    assert (tmp_path / "data" / "packs").is_dir()
+    assert (tmp_path / "packs" / "gaming_hype_pack.ocpack.json").is_file()
 
     config.write_text("edited: true", encoding="utf-8")
     launcher.seed_workspace(tmp_path)

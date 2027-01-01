@@ -2,6 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import { CheckCircle2, Download, Film, Save, XCircle } from 'lucide-react';
 import { api, resolveMediaUrl } from '../api/client';
 import BrandingControls, { defaultOutroState, defaultWatermarkState } from './BrandingControls';
+import PacksSection from './PacksSection';
 import ProgressBar from './ProgressBar';
 
 const LLM_PRESETS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'];
@@ -32,23 +33,20 @@ export default function ExportAndSettingsTab({
   const [defaultOutro, setDefaultOutro] = useState(() => defaultOutroState(config, brandingAssets));
   const [busy, setBusy] = useState('');
 
+  const refreshVocab = async () => {
+    try {
+      const res = await api.getVocab();
+      setVocabJson(JSON.stringify(res || {}, null, 2));
+      setVocabLoaded(true);
+    } catch {
+      setVocabLoaded(false);
+    }
+  };
+
   useEffect(() => {
     if (!connected) return undefined;
-    let cancelled = false;
-    api
-      .getVocab()
-      .then((res) => {
-        if (!cancelled) {
-          setVocabJson(JSON.stringify(res || {}, null, 2));
-          setVocabLoaded(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setVocabLoaded(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    refreshVocab();
+    return undefined;
   }, [connected]);
 
   useEffect(() => {
@@ -69,13 +67,43 @@ export default function ExportAndSettingsTab({
   const mediaUrls = timeline?.media_urls || {};
   const manifest = timeline?.manifest;
 
+  const handleToggleExportFormat = async (formatKey, checked) => {
+    setBusy('formats');
+    try {
+      const current = config?.integrations?.export_formats || {};
+      await api.patchConfig(
+        {
+          integrations: {
+            export_formats: {
+              ...current,
+              [formatKey]: Boolean(checked),
+            },
+          },
+        },
+        true,
+      );
+      await onConfigSaved?.();
+      notify(`Updated NLE export format (${formatKey}).`, 'success');
+    } catch (err) {
+      notify(`Failed updating export formats: ${err.message}`, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const handleExportNle = async () => {
     if (!jobId) return;
     setBusy('nle');
     try {
-      await api.exportNle(jobId);
+      const res = await api.exportNle(jobId);
       await onTimelineRefresh?.();
-      notify('Exported Kdenlive (.kdenlive) and Shotcut (.mlt) projects.', 'success');
+      const exportedKeys = Object.keys(res?.exported || {});
+      notify(
+        exportedKeys.length
+          ? `Exported NLE timelines: ${exportedKeys.join(', ')}.`
+          : 'No NLE export formats are currently enabled.',
+        'success',
+      );
     } catch (err) {
       notify(`NLE export failed: ${err.message}`, 'error');
     } finally {
@@ -221,6 +249,8 @@ export default function ExportAndSettingsTab({
     </div>
   );
 
+  const exportFormats = config?.integrations?.export_formats || {};
+
   return (
     <div className="stack-lg">
       {/* 1. Export Hub */}
@@ -234,7 +264,7 @@ export default function ExportAndSettingsTab({
                   Active job <code>{manifest.job_id}</code> in <code>data/exports/{manifest.job_id}/</code>
                 </>
               ) : (
-                'Pick an active job to generate desktop NLE timelines or a stitched compilation reel.'
+                'Pick an active job to generate DaVinci Resolve, Premiere Pro, OpenTimelineIO, Kdenlive, or Shotcut timelines.'
               )}
             </p>
           </div>
@@ -244,11 +274,44 @@ export default function ExportAndSettingsTab({
                 {busy === 'comp' ? 'Building...' : 'Build compilation reel'}
               </button>
               <button type="button" className="btn btn-sm btn-primary" disabled={Boolean(busy)} onClick={handleExportNle}>
-                <Film size={14} /> {busy === 'nle' ? 'Exporting...' : 'Export Kdenlive and Shotcut'}
+                <Film size={14} /> {busy === 'nle' ? 'Exporting...' : 'Export NLE timelines'}
               </button>
             </div>
           )}
         </div>
+
+        <fieldset style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', padding: '12px 16px' }}>
+          <legend className="small strong" style={{ padding: '0 6px' }}>Enabled NLE export formats</legend>
+          <div className="row wrap" style={{ gap: '12px 20px' }}>
+            {[
+              { key: 'fcpxml', label: 'DaVinci Resolve / FCP (.fcpxml)' },
+              { key: 'otio', label: 'OpenTimelineIO (.otio)' },
+              { key: 'premiere_xml', label: 'Premiere Pro (.xml)' },
+              { key: 'kdenlive', label: 'Kdenlive (.kdenlive)' },
+              { key: 'shotcut', label: 'Shotcut (.mlt)' },
+            ].map((fmt) => {
+              const inputId = `${idPrefix}-fmt-${fmt.key}`;
+              return (
+                <label
+                  key={fmt.key}
+                  htmlFor={inputId}
+                  className="row small"
+                  style={{ gap: 8, cursor: 'pointer', minHeight: 28 }}
+                >
+                  <input
+                    id={inputId}
+                    type="checkbox"
+                    checked={Boolean(exportFormats[fmt.key] ?? true)}
+                    disabled={Boolean(busy)}
+                    onChange={(e) => handleToggleExportFormat(fmt.key, e.target.checked)}
+                    style={{ accentColor: 'var(--accent)', width: 16, height: 16 }}
+                  />
+                  <span>{fmt.label}</span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
 
         {busy && (
           <div className="stack-xs">
@@ -256,6 +319,7 @@ export default function ExportAndSettingsTab({
             <span className="field-hint">
               {{
                 nle: 'Generating editor projects...',
+                formats: 'Saving NLE format preferences...',
                 comp: 'Building compilation reel. This can take a few minutes.',
                 vocab: 'Saving dictionary...',
                 config: 'Saving config...',
@@ -268,6 +332,21 @@ export default function ExportAndSettingsTab({
 
         {manifest && (
           <div className="row wrap">
+            {mediaUrls.fcpxml && (
+              <a href={resolveMediaUrl(mediaUrls.fcpxml, mediaCacheKey)} download={`${manifest.job_id}.fcpxml`} className="btn btn-sm">
+                <Download size={14} /> {manifest.job_id}.fcpxml
+              </a>
+            )}
+            {mediaUrls.otio && (
+              <a href={resolveMediaUrl(mediaUrls.otio, mediaCacheKey)} download={`${manifest.job_id}.otio`} className="btn btn-sm">
+                <Download size={14} /> {manifest.job_id}.otio
+              </a>
+            )}
+            {mediaUrls.premiere_xml && (
+              <a href={resolveMediaUrl(mediaUrls.premiere_xml, mediaCacheKey)} download={`${manifest.job_id}_premiere.xml`} className="btn btn-sm">
+                <Download size={14} /> {manifest.job_id}_premiere.xml
+              </a>
+            )}
             {mediaUrls.kdenlive && (
               <a href={resolveMediaUrl(mediaUrls.kdenlive, mediaCacheKey)} download={`${manifest.job_id}.kdenlive`} className="btn btn-sm">
                 <Download size={14} /> {manifest.job_id}.kdenlive
@@ -281,6 +360,11 @@ export default function ExportAndSettingsTab({
             {mediaUrls.timeline_ass && (
               <a href={resolveMediaUrl(mediaUrls.timeline_ass, mediaCacheKey)} download={`${manifest.job_id}_timeline.ass`} className="btn btn-sm">
                 <Download size={14} /> {manifest.job_id}_timeline.ass
+              </a>
+            )}
+            {mediaUrls.timeline_srt && (
+              <a href={resolveMediaUrl(mediaUrls.timeline_srt, mediaCacheKey)} download={`${manifest.job_id}_timeline.srt`} className="btn btn-sm">
+                <Download size={14} /> {manifest.job_id}_timeline.srt
               </a>
             )}
             {mediaUrls.compilation && (
@@ -297,7 +381,17 @@ export default function ExportAndSettingsTab({
         )}
       </section>
 
-      {/* 2. AI Model Settings */}
+      {/* 2. Shareable OmniClips Packs */}
+      <PacksSection
+        connected={connected}
+        notify={notify}
+        onPackApplied={async () => {
+          await onConfigSaved?.();
+          await refreshVocab();
+        }}
+      />
+
+      {/* 3. AI Model Settings */}
       <section className="surface-sheet stack-md">
         <div className="section-header">
           <div>

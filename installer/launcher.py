@@ -58,7 +58,7 @@ def seed_workspace(home: Path) -> None:
     """Create user-editable files on first run. Never overwrites existing ones."""
     import yaml
 
-    for sub in ("bin/models", "data/raw", "data/work", "data/exports", "assets/branding"):
+    for sub in ("bin/models", "data/raw", "data/work", "data/exports", "data/packs", "assets/branding"):
         (home / sub).mkdir(parents=True, exist_ok=True)
     config = home / "config.yaml"
     if not config.exists():
@@ -78,6 +78,8 @@ def seed_workspace(home: Path) -> None:
         shutil.copy(APP_DIR / "vocab_overrides.json", home)
     if not (home / "lexicons").exists():
         shutil.copytree(APP_DIR / "lexicons", home / "lexicons")
+    if not (home / "packs").exists() and (APP_DIR / "packs").is_dir():
+        shutil.copytree(APP_DIR / "packs", home / "packs")
 
 
 def write_ytdlp_script(home: Path) -> None:

@@ -29,7 +29,7 @@ Highlights, captions, smart vertical framing, and editor-ready exports for TikTo
 1. **Find the moments worth clipping**: YouTube's *Most replayed* heatmap, audio energy and speech density, keywords, or an optional LLM.
 2. **Download only those sections**, which cuts bandwidth by up to ~90% on long VODs.
 3. **Transcribe, frame and caption** each clip for a 9:16 phone screen.
-4. **Export** ready-to-post MP4s, `.ass` subtitles, and Kdenlive / Shotcut projects for finishing touches.
+4. **Export** ready-to-post MP4s, `.ass`/`.srt` subtitles, and DaVinci Resolve (`.fcpxml`), Premiere Pro (`.xml`), OpenTimelineIO (`.otio`), Kdenlive (`.kdenlive`), and Shotcut (`.mlt`) projects for finishing touches.
 
 It runs **100% locally by default** (no API keys, no token cost). Cloud LLMs such as Gemini are strictly opt-in. Heavy ML runtimes run in isolated virtual environments, so PyTorch and NumPy never fight.
 
@@ -90,8 +90,8 @@ It runs **100% locally by default** (no API keys, no token cost). Cloud LLMs suc
 - **Clip Studio:** Obsidian 9:16 reference monitor with TikTok/Reels/Shorts safe-zone overlays, live watermark & outro preview, audio stem playback (`Rendered`, `Enhanced`, `Original`, `Voice only`, `Game audio`), trim-to-word, dead-air jump cuts, raw `.ass` editing, subtitle translation, quality check, and one-click social caption copy.
 - **Running Tasks:** live monitor of active pipeline workers, spawned FFmpeg/`yt-dlp` subprocesses, OBS listener status, and one-click **Kill All Running Instances**.
 - **Discovery Radar:** find trending VODs and live streams without an API key.
-- **Scoreboard:** log 24h/72h performance per clip and compare by framing, tier and hook.
-- **Exports:** MP4, `.ass`, compilation reel, and multi-track **Kdenlive** (`.kdenlive`) / **Shotcut** (`.mlt`) projects.
+- **Scoreboard & Creator Taste:** log 24h/72h performance per clip, compare by framing/tier/hook, and feed views, watch retention, and Clip Studio edits back into bounded highlight scoring weights.
+- **Exports & Packs:** MP4, `.ass`/`.srt`, compilation reel, multi-track **DaVinci Resolve** (`.fcpxml`), **Premiere Pro** (`.xml`), **OpenTimelineIO** (`.otio`), **Kdenlive** (`.kdenlive`) & **Shotcut** (`.mlt`) projects, plus shareable **OmniClips Packs** (`.ocpack.zip` / `.ocpack.json`).
 - **OBS auto-clipping:** each replay-buffer save becomes a clip automatically (WebSocket v5).
 
 ## 🧭 How it works
@@ -256,9 +256,15 @@ python orchestrator.py --url "…" --clip-mode supercut_keywords --keywords "clu
 # Topic compilation across several videos
 python orchestrator.py --clip-mode thematic_compilation --topic-prompt "GTA 6 camera theories" --urls URL1 URL2
 
-# Discovery radar & performance scoreboard
+# Discovery radar, performance scoreboard & Creator Taste
 python orchestrator.py discover --query "GTA 6 gameplay" --mode vod
 python orchestrator.py scoreboard report
+python orchestrator.py taste status
+
+# Shareable OmniClips Packs (bundle/apply caption styles, vocab, lexicons, publish rules)
+python orchestrator.py pack list
+python orchestrator.py pack apply gaming_hype_pack --mode merge
+python orchestrator.py --local data/raw/sample.mp4 --pack gaming_hype_pack
 
 # OBS auto-clipping
 python -m ingest.obs_listener
@@ -279,6 +285,7 @@ python -m ingest.obs_listener
 | `--urls`, `--discover-topic`, `--discover-top` | multi-source compilation inputs |
 | `--asr`, `--denoise`, `--diarize` | transcription backend and audio cleanup |
 | `--upscale`, `--fps60`, `--compilation` | AI enhancement and compilation reel |
+| `--pack` | apply an OmniClips Pack ID or file path ephemerally for this run |
 | `--llm-model` | override the LLM model ID |
 | `--live-from-start`, `--cookies`, `--force` | livestreams, YouTube cookies, ignore archive |
 | `--only-publish-ready`, `--dry-run` | quality filter and planning-only run |
@@ -329,7 +336,9 @@ All stages, binary/venv paths and tuning parameters live in [`config.yaml`](conf
 - `assembly.captions` / `crop_mode: "blurred_bg"`: 2–3 s `HookTitle` `.ass` opening banner (`Layer=1`) positioned cleanly above the split seam or upper safe-zone, plus blurred-background 9:16 framing (`gblur=sigma=24`) for non-webcam clips.
 - **Publish quality gate (`post/publish_checker.py`):** grades clips (`A` / `B` / `skip`) via `min_publish_score`, `tier_a_score`, and `max_dead_air_ratio`, and validates duration, 1080×1920 resolution, loudness bounds, banned phrases, creator credits, and required hashtags into `publish_report.json`.
 - **Discovery Radar (`ingest/discovery.py`):** keyless `yt-dlp` lookup (`orchestrator.py discover`) ranking VODs by `views_per_hour` (excluding Shorts) and live streams by concurrent viewers, while flagging URLs already in `archive.txt`.
-- **Scoreboard (`post/scoreboard.py`):** local append-only `./data/scoreboard.csv` ledger (`log` / `update` / `report`) for tracking 24h/72h clip performance.
+- **Scoreboard (`post/scoreboard.py`) & Creator Taste (`vision/creator_taste.py`):** local append-only `./data/scoreboard.csv` ledger (`log` / `update` / `report`), paired with `creator_taste.*` closed-loop highlight scoring learned from 24h/72h views, watch retention, and Clip Studio edits.
+- **Exports (`integrations.export_formats`, `assembly.nle_export`):** toggle DaVinci Resolve (`.fcpxml`), OpenTimelineIO (`.otio`), Premiere Pro (`_premiere.xml`), Kdenlive (`.kdenlive`), Shotcut (`.mlt`), and `.srt` captions.
+- **OmniClips Packs (`packs.*`, `post/packs.py`):** `packs_dir` (`./data/packs`) and `builtin_dir` (`./packs`) for portable `.ocpack.zip`/`.ocpack.json` style/vocab/lexicon/publish-rule bundles.
 - **Subtitle translation (`assembly/translator.py`):** opt-in (`enabled: false` by default, `$0`) translation of finalized `.ass` captions and `HookTitle` banners while preserving exact centisecond timestamps and safe-zone layout.
 
 </details>
@@ -379,14 +388,15 @@ uv pip install --python ./.venvs/pyannote/bin/python pyannote.audio
 
 ```text
 omniclips/
-├── orchestrator.py        # CLI + 5-stage pipeline runner (also: discover, scoreboard)
+├── orchestrator.py        # CLI + 5-stage pipeline runner (discover, scoreboard, taste, pack)
 ├── config.yaml            # feature toggles, tuning params, binary & venv paths
 ├── schemas.py             # Pydantic JobManifest / ClipSpec contracts
 ├── ingest/                # yt-dlp two-pass fetcher, OBS listener, discovery radar
 ├── audio/                 # Demucs / DeepFilterNet, Whisper backends, diarization
-├── vision/                # highlight scoring, face tracking & framing
+├── vision/                # highlight scoring, Creator Taste, face tracking & framing
 ├── assembly/              # slicing, safe-zone captions, loudness, compilations
-├── post/                  # upscaling, 60 fps, Kdenlive / Shotcut exporters
+├── post/                  # upscaling, 60 fps, Resolve / Premiere / OTIO / Kdenlive / Shotcut exporters, OmniClips Packs
+├── packs/                 # built-in shareable OmniClips Packs (.ocpack.json)
 ├── web/bridge.py          # FastAPI bridge for the web UI
 ├── frontend/              # React + Vite web workstation
 ├── installer/             # desktop installer build + launcher
@@ -417,9 +427,9 @@ pytest
 
 ### Next up
 - [x] One-click desktop installer (Windows / macOS) with bundled FFmpeg, `whisper-cli`, and auto-detected GPU runtimes
-- [ ] DaVinci Resolve & Premiere Pro timeline exports (`.fcpxml` / OpenTimelineIO) alongside Kdenlive and Shotcut
-- [ ] Closed-loop Scoreboard → highlight scoring ("Creator Taste" weighting learned from 24h/72h views and Clip Studio edits)
-- [ ] Shareable OmniClips Packs (bundled `.ass` caption styles, `vocab_overrides.json`, supercut lexicons, and publish rules)
+- [x] DaVinci Resolve & Premiere Pro timeline exports (`.fcpxml` / OpenTimelineIO) alongside Kdenlive and Shotcut
+- [x] Closed-loop Scoreboard → highlight scoring ("Creator Taste" weighting learned from 24h/72h views and Clip Studio edits)
+- [x] Shareable OmniClips Packs (bundled `.ass` caption styles, `vocab_overrides.json`, supercut lexicons, and publish rules)
 
 ## 🙏 Built with
 

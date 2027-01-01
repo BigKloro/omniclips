@@ -271,6 +271,9 @@ class ExportFormatsConfig(StrictBaseModel):
     mp4: bool = True
     kdenlive: bool = True
     shotcut: bool = True
+    fcpxml: bool = True
+    otio: bool = True
+    premiere_xml: bool = True
 
 
 class IntegrationsConfig(StrictBaseModel):
@@ -545,10 +548,11 @@ class AudioPolishConfig(StrictBaseModel):
 
 
 class NleExportConfig(StrictBaseModel):
-    """Stage 5 Kdenlive / Shotcut MLT XML exporter sync settings."""
+    """Stage 5 NLE project exporter sync settings (Kdenlive, Shotcut, Resolve, Premiere, OTIO)."""
 
     use_absolute_paths: bool = True
     emit_timeline_subtitles: bool = True
+    emit_timeline_srt: bool = True
     apply_tracking_geometry: bool = True
     apply_audio_filters: bool = True
 
@@ -699,6 +703,231 @@ class ScoreboardConfig(StrictBaseModel):
     csv_path: str = "./data/scoreboard.csv"
 
 
+class CreatorTasteConfig(StrictBaseModel):
+    """Closed-loop highlight scoring preference learning settings."""
+
+    enabled: bool = True
+    auto_update: bool = True
+    profile_path: str = "./data/creator_taste_profile.json"
+    edits_log_path: str = "./data/creator_taste_edits.jsonl"
+    min_samples: int = Field(default=3, ge=1, le=100)
+    prior_strength: float = Field(default=6.0, gt=0.0, le=100.0)
+    max_score_adjustment: float = Field(default=12.0, ge=0.0, le=30.0)
+    inject_into_llm_prompt: bool = True
+
+
+class CreatorTasteWeights(StrictBaseModel):
+    """Bounded scoring multipliers learned from 24h/72h views and Clip Studio edits."""
+
+    duration: float = Field(default=1.0, ge=0.5, le=1.75)
+    pacing: float = Field(default=1.0, ge=0.5, le=1.75)
+    lexical_energy: float = Field(default=1.0, ge=0.5, le=1.75)
+    rms_dynamics: float = Field(default=1.0, ge=0.5, le=1.75)
+    hook_quality: float = Field(default=1.0, ge=0.5, le=1.75)
+    speaker_banter: float = Field(default=1.0, ge=0.5, le=1.75)
+    dead_air_penalty: float = Field(default=1.0, ge=0.5, le=1.75)
+    heatmap: float = Field(default=1.0, ge=0.5, le=1.75)
+
+
+class CreatorEditEvent(StrictBaseModel):
+    """Editorial preference signal captured from Clip Studio edits or re-renders."""
+
+    event_id: str = Field(..., min_length=1)
+    recorded_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    job_id: str = Field(..., min_length=1)
+    clip_id: str = Field(..., min_length=1)
+    action: Literal["patch_clip", "rerender_clip", "edit_subtitles"]
+    old_duration_sec: float | None = Field(default=None, ge=0.0)
+    new_duration_sec: float | None = Field(default=None, ge=0.0)
+    delta_start_sec: float | None = None
+    delta_end_sec: float | None = None
+    old_crop_mode: CropMode | None = None
+    new_crop_mode: CropMode | None = None
+    hook_changed: bool = False
+    hook_text: str | None = None
+    applied_jump_cuts: bool | None = None
+    snapped_to_words: bool = False
+
+    @field_validator("recorded_at")
+    @classmethod
+    def _ensure_utc_recorded_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+
+class CreatorTasteProfile(StrictBaseModel):
+    """Persisted closed-loop Creator Taste profile learned from Scoreboard & Clip Studio."""
+
+    version: int = 1
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    sample_count: int = Field(default=0, ge=0)
+    scoreboard_samples: int = Field(default=0, ge=0)
+    edit_samples: int = Field(default=0, ge=0)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    preferred_duration_sec: float = Field(default=45.0, ge=10.0, le=120.0)
+    preferred_wps: float = Field(default=2.9, ge=1.0, le=6.0)
+    preferred_crop_mode: CropMode | None = None
+    crop_mode_bias: dict[str, float] = Field(default_factory=dict)
+    weights: CreatorTasteWeights = Field(default_factory=CreatorTasteWeights)
+    boost_keywords: dict[str, float] = Field(default_factory=dict)
+    penalty_keywords: dict[str, float] = Field(default_factory=dict)
+    insights: list[str] = Field(default_factory=list)
+
+    @field_validator("updated_at")
+    @classmethod
+    def _ensure_utc_updated_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        """Load and validate a CreatorTasteProfile JSON file from disk."""
+        return cls.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def save(self, path: Path) -> None:
+        """Atomically persist the validated CreatorTasteProfile JSON file."""
+        _atomic_write_text(path, self.model_dump_json(indent=2))
+
+
+PackApplyMode = Literal["merge", "replace"]
+
+_PACK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_LEXICON_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+class PacksConfig(StrictBaseModel):
+    """Storage directories for user-installed and built-in shareable OmniClips Packs."""
+
+    packs_dir: Path = Path("./data/packs")
+    builtin_dir: Path = Path("./packs")
+
+
+class PackMetadata(StrictBaseModel):
+    """Metadata describing a shareable OmniClips Pack."""
+
+    pack_id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=80)
+    version: str = Field(default="1.0.0", min_length=1, max_length=32)
+    author: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=500)
+    tags: list[str] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    min_omniclips_version: str = Field(default="0.4.0", min_length=1, max_length=32)
+
+    @field_validator("pack_id")
+    @classmethod
+    def _validate_pack_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _PACK_ID_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"Invalid pack_id '{value}'. Use 1-64 lowercase letters, digits, hyphens, or underscores."
+            )
+        return cleaned
+
+    @field_validator("tags")
+    @classmethod
+    def _normalize_tags(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            tok = " ".join(str(raw).strip().split())
+            if not tok:
+                continue
+            if len(tok) > 32:
+                tok = tok[:32].strip()
+            key = tok.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(tok)
+            if len(out) >= 12:
+                break
+        return out
+
+    @field_validator("created_at")
+    @classmethod
+    def _ensure_utc_created_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+
+class PackLexicon(StrictBaseModel):
+    """Bundled supercut keyword/regex lexicon preset inside an OmniClips Pack."""
+
+    name: str = Field(..., min_length=1, max_length=64)
+    language: str = Field(default="auto", max_length=24)
+    patterns: list[str] = Field(default_factory=list)
+    regex: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_lexicon_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _LEXICON_NAME_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"Invalid lexicon name '{value}'. Use 1-64 letters, digits, hyphens, or underscores."
+            )
+        return cleaned
+
+
+class PackCaptionBundle(StrictBaseModel):
+    """Portable caption styling and `.ass` preview template (host paths stripped)."""
+
+    style: CaptionStyleConfig = Field(default_factory=CaptionStyleConfig)
+    ass_template: str | None = None
+
+    @model_validator(mode="after")
+    def _strip_host_paths(self) -> Self:
+        self.style.fonts_dir = None
+        self.style.multilang.glossary_path = None
+        return self
+
+
+class PackPublishBundle(StrictBaseModel):
+    """Portable publish thresholds and campaign rules bundled in an OmniClips Pack."""
+
+    enabled: bool | None = None
+    min_publish_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    tier_a_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    max_dead_air_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    skip_render_below_min_score: bool | None = None
+    rules: CampaignRulesConfig | None = None
+
+    @model_validator(mode="after")
+    def _validate_thresholds(self) -> Self:
+        if (
+            self.min_publish_score is not None
+            and self.tier_a_score is not None
+            and self.tier_a_score < self.min_publish_score
+        ):
+            raise ValueError(
+                f"tier_a_score ({self.tier_a_score}) must be >= min_publish_score ({self.min_publish_score})"
+            )
+        return self
+
+
+class OmniClipsPack(StrictBaseModel):
+    """Versioned shareable bundle of caption styles, vocab overrides, lexicons, and publish rules."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    metadata: PackMetadata
+    captions: PackCaptionBundle | None = None
+    vocab_overrides: dict[str, str] | None = None
+    lexicons: list[PackLexicon] | None = None
+    publish: PackPublishBundle | None = None
+
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        """Load and validate an OmniClips Pack JSON file from disk."""
+        return cls.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def save(self, path: Path) -> None:
+        """Atomically persist the validated OmniClips Pack JSON file."""
+        _atomic_write_text(path, self.model_dump_json(indent=2))
+
+
 class LlmConfig(StrictBaseModel):
     """RFC-005 unified config-driven cloud/local LLM client settings."""
 
@@ -801,6 +1030,8 @@ class AppConfig(StrictBaseModel):
     publish: PublishConfig = Field(default_factory=PublishConfig)
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     scoreboard: ScoreboardConfig = Field(default_factory=ScoreboardConfig)
+    creator_taste: CreatorTasteConfig = Field(default_factory=CreatorTasteConfig)
+    packs: PacksConfig = Field(default_factory=PacksConfig)
     llm: LlmConfig = Field(default_factory=LlmConfig)
     story: StoryClipConfig = Field(default_factory=StoryClipConfig)
     supercut: SupercutConfig = Field(default_factory=SupercutConfig)
@@ -1157,6 +1388,8 @@ class ClipSpec(StrictBaseModel):
     censor_spans: list[EditSegment] = Field(default_factory=list)
     watermark: WatermarkConfig | None = None
     outro: OutroConfig | None = None
+    scoring_features: dict[str, float] = Field(default_factory=dict)
+    taste_adjustment: float | None = None
 
     @model_validator(mode="before")
     @classmethod
